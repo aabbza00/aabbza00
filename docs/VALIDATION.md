@@ -1,0 +1,19 @@
+# Validation record - 12 December 2026 (Asia/Bangkok)
+
+## Repository and prior source
+
+The connected GitHub repository was `aabbza00/aabbza00`, public and empty. The workspace initially contained no project files or git checkout. `aabbza00/xau-usd-ctrader` was not accessible through the connector. The current saved V5 progress report was read; it says none of the previous seven strategy/version/timeframe candidates passed the research gate. The source ZIP transfer could not be completed because the local environment could not resolve the download host, so no source-level V5 audit or migration is claimed.
+
+## Local execution completed
+
+The host had .NET runtime 8.0.21 but no .NET SDK and no cTrader API/application found in the checked standard locations. Network DNS also prevented installing the SDK/package. PowerShell 7's bundled C# compiler successfully compiled the **actual production C# source together with an explicit cTrader contract fixture**, and executed 66 tests, including 5,000 seeded sizing cases in one invariant test.
+
+All 66 tests passed. Coverage includes both signal directions; indicator/quote validation; exact daily/peak boundaries; Thai midnight; persistent latches and duplicate protection across restarts; low balance/minimum volume; fee/spread/margin reserves; missing SL/TP; excessive filled risk; null/rejected/timeout submissions; failed close/cancel retries; overnight close failure; corrupted/failed persistence; and Live-account guards across callbacks.
+
+Reproduce with `pwsh -NoProfile -File scripts/Test-Offline.ps1`. The test fixture supplies indicator values and simulates execution; it does not calculate broker indicators, prove actual API signatures, simulate the market, or establish profitability. It cannot establish atomic exclusion across concurrent instances. No tests were marked as native backtests.
+
+## Separate native gate
+
+GitHub Actions is configured to run the same offline suite with .NET 8, then compile the production project against **actual** `cTrader.Automate 1.0.21` with .NET 6 support. Check the specific run and its `native-build.txt` before calling the native build successful. An attempted run, queued run, or offline pass is not a native pass. A successful API compile is still not a cTrader tick backtest or Demo forward result.
+
+There is no new V6 net profit, profit factor, market drawdown, or win rate to report from local tests. Follow the Demo runbook for the native market validation that remains outstanding.
