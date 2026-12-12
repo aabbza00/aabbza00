@@ -34,7 +34,7 @@ namespace XauDemo.Tests
         private static BotProbe Bot(bool realtime = false, LocalStorage storage = null)
         {
             var b = new BotProbe { BacktestOnly = !realtime, RiskPercent = 0.5, DailyLossPercent = 2,
-                MaximumDrawdownPercent = 10, MaxSpreadPips = 50, MaxSpreadAtrRatio = 0.1, SlippagePips = 10, FeePerLot = 10 };
+                MaximumDrawdownPercent = 10, MaxSpreadPips = 50, MaxSpreadAtrRatio = 0.1, SlippagePips = 10, FeePerLot = 30 };
             b.RunningMode = realtime ? RunningMode.RealTime : RunningMode.SilentBacktesting;
             if (storage != null) b.LocalStorage = storage;
             b.Bars.OpenTimes.Latest = Now.AddMinutes(-15);

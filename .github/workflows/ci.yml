@@ -23,6 +23,12 @@ jobs:
       - name: Compile against actual pinned cTrader package
         shell: bash
         run: dotnet build src/XauDemoBot/XauDemoBot.csproj -c Release --nologo | tee evidence/native-build.txt
+      - name: Verify algo output and record source fingerprints
+        shell: bash
+        run: |
+          test -f src/XauDemoBot/bin/Release/net6.0/XauDemoBot.algo
+          sha256sum src/XauDemoBot/*.cs src/XauDemoBot/*.csproj > evidence/source-sha256.txt
+          sha256sum src/XauDemoBot/bin/Release/net6.0/XauDemoBot.algo > evidence/algo-sha256.txt
       - name: Retain build evidence and algo if produced
         if: always()
         uses: actions/upload-artifact@v4
@@ -31,4 +37,4 @@ jobs:
           if-no-files-found: error
           path: |
             evidence/
-            src/XauDemoBot/bin/Release/**/*.algo
+            src/XauDemoBot/bin/Release/net6.0/XauDemoBot.algo

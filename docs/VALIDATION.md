@@ -16,4 +16,6 @@ Reproduce with `pwsh -NoProfile -File scripts/Test-Offline.ps1`. The test fixtur
 
 GitHub Actions is configured to run the same offline suite with .NET 8, then compile the production project against **actual** `cTrader.Automate 1.0.21` with .NET 6 support. Check the specific run and its `native-build.txt` before calling the native build successful. An attempted run, queued run, or offline pass is not a native pass. A successful API compile is still not a cTrader tick backtest or Demo forward result.
 
+The first native CI run **passed**: [run 48988608636](https://github.com/aabbza00/aabbza00/actions/runs/48988608636), source commit `5893dc67fe74a0297ef4edaeb217cefb650be8d9`. Its logs independently confirm 66/66 offline tests, successful production API build, and `.algo` creation. A packaging follow-up explicitly names the output `XauDemoBot.algo`, disables automatic publishing into cTrader folders, and requires source/algo SHA-256 evidence. Check that follow-up run for the final package; the first run predates these packaging settings.
+
 There is no new V6 net profit, profit factor, market drawdown, or win rate to report from local tests. Follow the Demo runbook for the native market validation that remains outstanding.
