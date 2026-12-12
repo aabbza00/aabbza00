@@ -22,7 +22,7 @@ jobs:
           dotnet run --project tests/XauDemoBot.Tests -c Release | tee evidence/offline-tests.txt
       - name: Compile against actual pinned cTrader package
         shell: bash
-        run: dotnet build src/XauDemoBot/XauDemoBot.csproj -c Release --nologo | tee evidence/native-build.txt
+        run: dotnet build src/XauDemoBot/XauDemoBot.csproj -c Release --nologo -p:AlgoName=XauDemoBot -p:AlgoPublish=false | tee evidence/native-build.txt
       - name: Verify algo output and record source fingerprints
         shell: bash
         run: |
