@@ -6,9 +6,9 @@ The connected GitHub repository was `aabbza00/aabbza00`, public and empty. The w
 
 ## Local execution completed
 
-The host had .NET runtime 8.0.21 but no .NET SDK and no cTrader API/application found in the checked standard locations. Network DNS also prevented installing the SDK/package. PowerShell 7's bundled C# compiler successfully compiled the **actual production C# source together with an explicit cTrader contract fixture**, and executed 66 tests, including 5,000 seeded sizing cases in one invariant test.
+The host had .NET runtime 8.0.21 but no .NET SDK and no cTrader API/application found in the checked standard locations. Network DNS also prevented installing the SDK/package. PowerShell 7's bundled C# compiler successfully compiled the **actual production C# source together with an explicit cTrader contract fixture**, and executed 67 tests, including 5,000 seeded sizing cases in one invariant test.
 
-All 66 tests passed. Coverage includes both signal directions; indicator/quote validation; exact daily/peak boundaries; Thai midnight; persistent latches and duplicate protection across restarts; low balance/minimum volume; fee/spread/margin reserves; missing SL/TP; excessive filled risk; null/rejected/timeout submissions; failed close/cancel retries; overnight close failure; corrupted/failed persistence; and Live-account guards across callbacks.
+All 67 tests passed. Coverage includes both signal directions; indicator/quote validation; exact daily/peak boundaries; Thai midnight and post-close peak consistency; persistent latches and duplicate protection across restarts; low balance/minimum volume; fee/spread/margin reserves; missing SL/TP; excessive filled risk; null/rejected/timeout submissions; failed close/cancel retries; overnight close failure; corrupted/failed persistence; and Live-account guards across callbacks.
 
 Reproduce with `pwsh -NoProfile -File scripts/Test-Offline.ps1`. The test fixture supplies indicator values and simulates execution; it does not calculate broker indicators, prove actual API signatures, simulate the market, or establish profitability. It cannot establish atomic exclusion across concurrent instances. No tests were marked as native backtests.
 

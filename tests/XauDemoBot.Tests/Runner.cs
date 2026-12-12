@@ -85,6 +85,11 @@ namespace XauDemo.Tests
             test("risk: new day resets daily latch only when flat", () => {
                 var s = new RiskState(Now, 1000); s.Observe(Now, 970, new RiskSettings()); s.RollDayWhenFlat(Now.AddDays(1), 970); Check(!s.DailyHalted && s.Day.Day == 13);
             });
+            test("risk: post-close rollover preserves peak invariant", () => {
+                var s = new RiskState(Now, 1000); s.Observe(Now, 970, new RiskSettings());
+                s.RollDayWhenFlat(Now.AddDays(1), 1100); Near(s.PeakEquity, 1100);
+                Check(RiskState.Decode(s.Encode(), Now.AddDays(1)).Encode() == s.Encode());
+            });
             test("risk: boundary buffer reduces budget", () => {
                 var s = new RiskState(Now, 1000); s.Observe(Now, 981, new RiskSettings()); Near(s.Budget(981, new RiskSettings()), 0.019);
             });

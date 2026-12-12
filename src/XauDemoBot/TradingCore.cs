@@ -67,6 +67,7 @@ namespace XauDemo
             {
                 Day = utc.AddHours(7).Date;
                 DayStartEquity = equity;
+                PeakEquity = Math.Max(PeakEquity, equity);
                 DailyHalted = false;
             }
         }
