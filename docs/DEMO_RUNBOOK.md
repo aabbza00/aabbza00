@@ -7,6 +7,8 @@
 3. Alternatively create a C# cBot project in cTrader and add **both** production `.cs` files. Do not copy the `tests` folder. Build in cTrader and record its version, build result, source commit/hash, and parameters. A `.dll` compiled against the test fixture is not an installable cBot.
 4. Leave `Backtest Only = true`. Building or importing does not authorize or start Demo forward execution. This repository contains no account credentials and no automatic deployment/startup script.
 
+The raw generator's filename can depend on the directory layout. CI packages the single generated `.algo` as `package/XauDemoBot.algo`, compares it byte-for-byte with the raw output, and records both SHA-256 values in its artifact. Use that verified package for a consistently named download.
+
 ## Market backtest protocol
 
 Use broker tick data, spread from ticks, actual commissions and swaps. Start independent runs at USD 500 and USD 1,000 to examine minimum-volume feasibility, without increasing the 0.5% risk ceiling. Record broker symbol specification, account currency, pip/lot values, minimum/step volume, min protection distances, date coverage and timezone.

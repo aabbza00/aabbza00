@@ -22,13 +22,17 @@ jobs:
           dotnet run --project tests/XauDemoBot.Tests -c Release | tee evidence/offline-tests.txt
       - name: Compile against actual pinned cTrader package
         shell: bash
-        run: dotnet build src/XauDemoBot/XauDemoBot.csproj -c Release --nologo -p:AlgoName=XauDemoBot -p:AlgoPublish=false | tee evidence/native-build.txt
+        run: dotnet build src/XauDemoBot/XauDemoBot.csproj -c Release --nologo -p:AlgoPublish=false | tee evidence/native-build.txt
       - name: Verify algo output and record source fingerprints
         shell: bash
         run: |
-          test -f src/XauDemoBot/bin/Release/net6.0/XauDemoBot.algo
+          mapfile -t algos < <(find src/XauDemoBot/bin/Release/net6.0 -maxdepth 1 -type f -name '*.algo')
+          test "${#algos[@]}" -eq 1
+          mkdir -p package
+          cp -- "${algos[0]}" package/XauDemoBot.algo
+          cmp -- "${algos[0]}" package/XauDemoBot.algo
           sha256sum src/XauDemoBot/*.cs src/XauDemoBot/*.csproj > evidence/source-sha256.txt
-          sha256sum src/XauDemoBot/bin/Release/net6.0/XauDemoBot.algo > evidence/algo-sha256.txt
+          sha256sum "${algos[0]}" package/XauDemoBot.algo > evidence/algo-sha256.txt
       - name: Retain build evidence and algo if produced
         if: always()
         uses: actions/upload-artifact@v4
@@ -37,4 +41,4 @@ jobs:
           if-no-files-found: error
           path: |
             evidence/
-            src/XauDemoBot/bin/Release/net6.0/XauDemoBot.algo
+            package/XauDemoBot.algo

@@ -18,6 +18,6 @@ GitHub Actions is configured to run the same offline suite with .NET 8, then com
 
 The first native CI run **passed**: [run 48988608636](https://github.com/aabbza00/aabbza00/actions/runs/48988608636), source commit `5893dc67fe74a0297ef4edaeb217cefb650be8d9`. Its logs independently confirm 66/66 offline tests, successful production API build, and `.algo` creation. A packaging follow-up explicitly names the output `XauDemoBot.algo`, disables automatic publishing into cTrader folders, and requires source/algo SHA-256 evidence. Check that follow-up run for the final package; the first run predates these packaging settings.
 
-The packaging check caught that package 1.0.21 still generated `src.algo` when `AlgoName` was set only in the project file (the native compilation itself passed). The documented CLI and CI now pass `AlgoName=XauDemoBot` as a global MSBuild property, and the exact output filename is an enforced CI check. This packaging check must pass before using the final download.
+The native generator in this layout emits a directory-derived `src.algo` name. CI requires exactly one generated algorithm, copies its bytes to `package/XauDemoBot.algo`, verifies byte equality with `cmp`, and records both SHA-256 values. This gives the download a stable name without changing the compiled algorithm. The packaging check must pass before using the final download.
 
 There is no new V6 net profit, profit factor, market drawdown, or win rate to report from local tests. Follow the Demo runbook for the native market validation that remains outstanding.
