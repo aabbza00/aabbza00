@@ -23,6 +23,18 @@ jobs:
       - name: Compile against actual pinned cTrader package
         shell: bash
         run: dotnet build src/XauDemoBot/XauDemoBot.csproj -c Release --nologo -p:AlgoPublish=false | tee evidence/native-build.txt
+      - name: Inspect official CLI and package compatibility before release
+        shell: bash
+        run: |
+          curl --fail --silent --show-error https://api.nuget.org/v3-flatcontainer/ctrader.automate/index.json > evidence/automate-package-versions.json
+          cp /home/runner/.nuget/packages/ctrader.automate/1.0.21/build/cTrader.Automate.targets evidence/automate-build-targets.xml
+          docker pull ghcr.io/spotware/ctrader-console:latest
+          docker image inspect ghcr.io/spotware/ctrader-console:latest --format '{{json .RepoDigests}}' > evidence/cli-image-digest.json
+          docker run --rm ghcr.io/spotware/ctrader-console:latest --version | tee evidence/cli-version.txt
+          docker run --rm ghcr.io/spotware/ctrader-console:latest --help | tee evidence/cli-help.txt
+          mapfile -t native_algos < <(find src/XauDemoBot/bin/Release/net6.0 -maxdepth 1 -type f -name '*.algo')
+          test "${#native_algos[@]}" -eq 1
+          docker run --rm --mount type=bind,src="$PWD/src/XauDemoBot/bin/Release/net6.0",dst=/algos,readonly ghcr.io/spotware/ctrader-console:latest metadata "/algos/$(basename "${native_algos[0]}")" | tee evidence/cli-net6-metadata.txt
       - name: Compile .NET 8 release for current cTrader CLI
         shell: bash
         run: dotnet build src/XauDemoBot.Cli/XauDemoBot.Cli.csproj -c Release --nologo -p:AlgoPublish=false | tee evidence/cli-net8-build.txt
@@ -49,14 +61,6 @@ jobs:
                       'sha256': hashlib.sha256(algo.read_bytes()).hexdigest(), 'marketBacktestPerformed': False}
           algo.with_name('build-manifest.json').write_text(json.dumps(manifest, indent=2) + '\n')
           PY
-      - name: Inspect current official CLI with no account credentials
-        shell: bash
-        run: |
-          docker pull ghcr.io/spotware/ctrader-console:latest
-          docker image inspect ghcr.io/spotware/ctrader-console:latest --format '{{json .RepoDigests}}' > evidence/cli-image-digest.json
-          docker run --rm ghcr.io/spotware/ctrader-console:latest --version | tee evidence/cli-version.txt
-          docker run --rm ghcr.io/spotware/ctrader-console:latest --help | tee evidence/cli-help.txt
-          docker run --rm --mount type=bind,src="$PWD/package/cli-net8",dst=/algos,readonly ghcr.io/spotware/ctrader-console:latest metadata /algos/XauDemoBot.Cli.algo | tee evidence/cli-metadata.txt
       - name: Retain build evidence and algo if produced
         if: always()
         uses: actions/upload-artifact@v4
@@ -81,3 +85,4 @@ jobs:
         with:
           name: windows-vps-fixture-evidence
           path: evidence/
+
