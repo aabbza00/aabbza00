@@ -88,6 +88,7 @@ function New-XauBacktestArguments {
         '--symbol=XAUUSD', '--period=m15', '--data-mode=ticks',
         "--start=$($start.ToString('dd/MM/yyyy HH:mm',$culture))", "--end=$($end.ToString('dd/MM/yyyy HH:mm',$culture))",
         "--balance=$($Job.balance)", '--commission=30', '--commission-type=UsdPerMillionUsdVolume',
+        '--BacktestOnly=true', '--RiskPercent=0.5', '--DailyLossPercent=2', '--MaximumDrawdownPercent=10',
         "--report=$(Join-Path $RunDirectory 'report.html')", "--report-json=$(Join-Path $RunDirectory 'report.json')")
 }
 

@@ -67,6 +67,16 @@ Case 'fingerprint ignores JSON property ordering' {
     Assert ((Get-XauJobFingerprint $f.config $f.job 'aaa') -eq (Get-XauJobFingerprint $f.config $reordered 'aaa'))
 }
 Case 'directory permission guard rejects an unmarked folder' { $f = Fixture; Throws { Protect-XauDirectory $f.folder } 'Refusing' }
+Case 'config generator pins the inspected release and stays disabled' {
+    $f = Fixture; $layout = Join-Path $f.folder 'layout'; $copyOps = Join-Path $layout 'ops/windows-vps'; $copyPackage = Join-Path $layout 'package/cli'
+    [IO.Directory]::CreateDirectory($copyOps) | Out-Null; [IO.Directory]::CreateDirectory($copyPackage) | Out-Null
+    foreach ($name in @('New-VpsConfig.ps1','XauVps.psm1','queue.example.json')) { Copy-Item -LiteralPath (Join-Path $ops $name) -Destination (Join-Path $copyOps $name) }
+    Copy-Item -LiteralPath $f.config.algoPath -Destination (Join-Path $copyPackage 'XauDemoBot.algo')
+    Write-XauJson (Join-Path $copyPackage 'build-manifest.json') @{ targetFramework = 'net6.0'; algoFile = 'XauDemoBot.algo'; sha256 = $f.config.algoSha256; cliMetadataInspected = $true }
+    & (Join-Path $copyOps 'New-VpsConfig.ps1') -CliPath $fakeExe -DataRoot (Join-Path $f.folder 'future-data') -Ctid 'fixture-id' -DemoAccount '234567' | Out-Null
+    $generated = Read-XauConfig (Join-Path $copyOps 'config.local.json') -RequireFiles
+    Assert (-not $generated.enabled -and -not $generated.demoAccountConfirmed -and $generated.algoSha256 -eq $f.config.algoSha256)
+}
 Case 'initializer refuses unrelated nonempty directory' {
     $f = Fixture; [IO.Directory]::CreateDirectory($f.config.dataRoot) | Out-Null; [IO.File]::WriteAllText((Join-Path $f.config.dataRoot 'unrelated.txt'),'retain')
     Throws { Initialize-Fixture $f } 'unrelated'; Assert (Test-Path -LiteralPath (Join-Path $f.config.dataRoot 'unrelated.txt'))
