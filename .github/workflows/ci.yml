@@ -28,6 +28,8 @@ jobs:
         run: |
           curl --fail --silent --show-error https://api.nuget.org/v3-flatcontainer/ctrader.automate/index.json > evidence/automate-package-versions.json
           cp /home/runner/.nuget/packages/ctrader.automate/1.0.21/build/cTrader.Automate.targets evidence/automate-build-targets.xml
+          cat evidence/automate-package-versions.json
+          cat evidence/automate-build-targets.xml
           docker pull ghcr.io/spotware/ctrader-console:latest
           docker image inspect ghcr.io/spotware/ctrader-console:latest --format '{{json .RepoDigests}}' > evidence/cli-image-digest.json
           docker run --rm ghcr.io/spotware/ctrader-console:latest --version | tee evidence/cli-version.txt
@@ -35,6 +37,9 @@ jobs:
           mapfile -t native_algos < <(find src/XauDemoBot/bin/Release/net6.0 -maxdepth 1 -type f -name '*.algo')
           test "${#native_algos[@]}" -eq 1
           docker run --rm --mount type=bind,src="$PWD/src/XauDemoBot/bin/Release/net6.0",dst=/algos,readonly ghcr.io/spotware/ctrader-console:latest metadata "/algos/$(basename "${native_algos[0]}")" | tee evidence/cli-net6-metadata.txt
+          mkdir -p evidence/official-template
+          docker run --rm --mount type=bind,src="$PWD/evidence/official-template",dst=/probe --workdir=/probe ghcr.io/spotware/ctrader-console:latest create cbot CompatibilityProbe
+          find evidence/official-template -name '*.csproj' -type f -print -exec cat {} \;
       - name: Compile .NET 8 release for current cTrader CLI
         shell: bash
         run: dotnet build src/XauDemoBot.Cli/XauDemoBot.Cli.csproj -c Release --nologo -p:AlgoPublish=false | tee evidence/cli-net8-build.txt
