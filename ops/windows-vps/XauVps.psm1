@@ -1,0 +1,229 @@
+# Requires PowerShell 7. Backtesting only: this module never constructs a real-time run command.
+Set-StrictMode -Version Latest
+$ErrorActionPreference = 'Stop'
+
+function Write-XauJson {
+    param([Parameter(Mandatory)][string]$Path, [Parameter(Mandatory)]$Value)
+    $temporary = $Path + '.' + [guid]::NewGuid().ToString('N') + '.tmp'
+    try {
+        [IO.File]::WriteAllText($temporary, ($Value | ConvertTo-Json -Depth 12), [Text.UTF8Encoding]::new($false))
+        [IO.File]::Move($temporary, $Path, $true)
+    } finally { if (Test-Path -LiteralPath $temporary) { Remove-Item -LiteralPath $temporary } }
+}
+
+function Get-XauHash {
+    param([Parameter(Mandatory)][string]$Text)
+    $sha = [Security.Cryptography.SHA256]::Create()
+    try { return [Convert]::ToHexString($sha.ComputeHash([Text.Encoding]::UTF8.GetBytes($Text))).ToLowerInvariant() }
+    finally { $sha.Dispose() }
+}
+
+function Read-XauConfig {
+    param([Parameter(Mandatory)][string]$Path, [switch]$RequireFiles)
+    $configuration = Get-Content -LiteralPath $Path -Raw | ConvertFrom-Json -AsHashtable
+    $required = @('schemaVersion','enabled','demoAccountConfirmed','ctid','demoAccount','cliPath','algoPath',
+        'algoSha256','dataRoot','queuePath','maxAttempts','jobTimeoutSeconds')
+    foreach ($key in $required) { if (-not $configuration.ContainsKey($key)) { throw "Missing config field: $key" } }
+    if ($configuration.schemaVersion -ne 1 -or $configuration.enabled -isnot [bool] -or
+        $configuration.demoAccountConfirmed -isnot [bool]) { throw 'Invalid config schema/boolean values.' }
+    if ($configuration.demoAccount -notmatch '^[1-9][0-9]{2,15}$' -or
+        [string]::IsNullOrWhiteSpace($configuration.ctid) -or $configuration.ctid -match '[\r\n\x00]') {
+        throw 'Set the exact confirmed Demo account and cTrader ID locally.'
+    }
+    if ($configuration.algoSha256 -notmatch '^[a-fA-F0-9]{64}$') { throw 'Pin the actual CLI .algo SHA-256 from the verified build manifest.' }
+    foreach ($key in @('cliPath','algoPath','dataRoot','queuePath')) {
+        $value = [string]$configuration[$key]
+        if (-not [IO.Path]::IsPathFullyQualified($value) -or $value -match '[\r\n\x00"]') { throw "Use an absolute local path for $key." }
+    }
+    if ($configuration.maxAttempts -isnot [long] -and $configuration.maxAttempts -isnot [int]) { throw 'maxAttempts must be an integer.' }
+    if ($configuration.maxAttempts -lt 1 -or $configuration.maxAttempts -gt 3 -or
+        $configuration.jobTimeoutSeconds -lt 5 -or $configuration.jobTimeoutSeconds -gt 21600) { throw 'Invalid retry/timeout bounds.' }
+    if ($RequireFiles) {
+        foreach ($key in @('cliPath','algoPath','queuePath')) { if (-not (Test-Path -LiteralPath $configuration[$key] -PathType Leaf)) { throw "Missing $key file." } }
+        if ((Get-FileHash -LiteralPath $configuration.algoPath -Algorithm SHA256).Hash -ne $configuration.algoSha256) { throw 'Algorithm hash mismatch. Do not replace an active release automatically.' }
+    }
+    return $configuration
+}
+
+function Read-XauQueue {
+    param([Parameter(Mandatory)][string]$Path)
+    $raw = Get-Content -LiteralPath $Path -Raw
+    $plan = $raw | ConvertFrom-Json -AsHashtable
+    if ($plan.schemaVersion -ne 1 -or $plan.jobs.Count -lt 1 -or $plan.jobs.Count -gt 20) { throw 'Invalid/oversized backtest queue.' }
+    # PowerShell versions differ in automatic ISO-date conversion. Preserve the exact
+    # JSON strings so UTC validation and job fingerprints do not depend on host culture.
+    $document = [Text.Json.JsonDocument]::Parse([string]$raw)
+    try {
+        $index = 0
+        foreach ($job in $plan.jobs) {
+            $element = $document.RootElement.GetProperty('jobs')[$index]
+            $job.startUtc = $element.GetProperty('startUtc').GetString()
+            $job.endUtc = $element.GetProperty('endUtc').GetString()
+            $index++
+        }
+    } finally { $document.Dispose() }
+    $ids = @{}
+    foreach ($job in $plan.jobs) {
+        foreach ($key in @('id','startUtc','endUtc','balance')) { if (-not $job.ContainsKey($key)) { throw "Missing job field: $key" } }
+        if ($job.id -notmatch '^[a-z0-9][a-z0-9-]{0,63}$' -or $ids.ContainsKey($job.id)) { throw 'Invalid/duplicate queue job ID.' }
+        $ids[$job.id] = $true
+        $start = [datetime]::ParseExact($job.startUtc, "yyyy-MM-dd'T'HH:mm:ss'Z'", [Globalization.CultureInfo]::InvariantCulture, [Globalization.DateTimeStyles]::AssumeUniversal -bor [Globalization.DateTimeStyles]::AdjustToUniversal)
+        $end = [datetime]::ParseExact($job.endUtc, "yyyy-MM-dd'T'HH:mm:ss'Z'", [Globalization.CultureInfo]::InvariantCulture, [Globalization.DateTimeStyles]::AssumeUniversal -bor [Globalization.DateTimeStyles]::AdjustToUniversal)
+        if ($start -ge $end -or $end -gt [datetime]::UtcNow -or $start.Second -ne 0 -or $end.Second -ne 0 -or
+            $job.balance -notin @(500,1000)) { throw 'Invalid date range or research balance; allowed balances are 500/1000.' }
+    }
+    return $plan.jobs
+}
+
+function New-XauBacktestArguments {
+    param($Config, $Job, [string]$PasswordFile, [string]$RunDirectory)
+    $culture = [Globalization.CultureInfo]::InvariantCulture
+    $dateStyle = [Globalization.DateTimeStyles]::AssumeUniversal -bor [Globalization.DateTimeStyles]::AdjustToUniversal
+    $start = [datetime]::ParseExact($Job.startUtc, "yyyy-MM-dd'T'HH:mm:ss'Z'", $culture, $dateStyle)
+    $end = [datetime]::ParseExact($Job.endUtc, "yyyy-MM-dd'T'HH:mm:ss'Z'", $culture, $dateStyle)
+    # No -q/--password: those select a different CLI mode with different date semantics.
+    # No arbitrary extra flags, .cbotset overrides, run/order commands, or --full-access.
+    return @('backtest', [string]$Config.algoPath,
+        "--ctid=$($Config.ctid)", "--pwd-file=$PasswordFile", "--account=$($Config.demoAccount)",
+        '--symbol=XAUUSD', '--period=m15', '--data-mode=ticks',
+        "--start=$($start.ToString('dd/MM/yyyy HH:mm',$culture))", "--end=$($end.ToString('dd/MM/yyyy HH:mm',$culture))",
+        "--balance=$($Job.balance)", '--commission=30', '--commission-type=UsdPerMillionUsdVolume',
+        "--report=$(Join-Path $RunDirectory 'report.html')", "--report-json=$(Join-Path $RunDirectory 'report.json')")
+}
+
+function Get-XauJobFingerprint {
+    param($Config, $Job, [string]$CliHash)
+    $jobIdentity = [ordered]@{ id = $Job.id; startUtc = $Job.startUtc; endUtc = $Job.endUtc; balance = $Job.balance }
+    $identity = [ordered]@{ runnerSchema = 1; algo = $Config.algoSha256.ToLowerInvariant(); cli = $CliHash;
+        account = [string]$Config.demoAccount; job = $jobIdentity; symbol = 'XAUUSD'; period = 'm15'; dataMode = 'ticks';
+        commission = 30; commissionType = 'UsdPerMillionUsdVolume'; parameters = 'pinned-algo-defaults' }
+    return Get-XauHash ($identity | ConvertTo-Json -Depth 8 -Compress)
+}
+
+function Protect-XauDirectory {
+    param([Parameter(Mandatory)][string]$Path)
+    if (-not $IsWindows) { throw 'Windows is required for DPAPI and the VPS task.' }
+    $absolute = [IO.Path]::GetFullPath($Path).TrimEnd([IO.Path]::DirectorySeparatorChar)
+    if ($absolute -eq [IO.Path]::GetPathRoot($absolute).TrimEnd([IO.Path]::DirectorySeparatorChar) -or
+        $absolute -eq [Environment]::GetFolderPath('UserProfile') -or
+        -not (Test-Path -LiteralPath (Join-Path $absolute '.xau-vps-root.json') -PathType Leaf)) {
+        throw 'Refusing to change permissions outside a dedicated, marked task data directory.'
+    }
+    [IO.Directory]::CreateDirectory($Path) | Out-Null
+    $identity = [Security.Principal.WindowsIdentity]::GetCurrent().User
+    $acl = [Security.AccessControl.DirectorySecurity]::new()
+    $acl.SetOwner($identity)
+    $acl.SetAccessRuleProtection($true, $false)
+    $rule = [Security.AccessControl.FileSystemAccessRule]::new($identity, 'FullControl', 'ContainerInherit,ObjectInherit', 'None', 'Allow')
+    $acl.AddAccessRule($rule)
+    Set-Acl -LiteralPath $Path -AclObject $acl
+}
+
+function New-XauPasswordFile {
+    param([Parameter(Mandatory)][string]$SecretDirectory)
+    $encrypted = Join-Path $SecretDirectory 'ctid.dpapi'
+    $secure = (Get-Content -LiteralPath $encrypted -Raw).Trim() | ConvertTo-SecureString
+    $bstr = [IntPtr]::Zero
+    $temporary = Join-Path $SecretDirectory ('session-' + [guid]::NewGuid().ToString('N') + '.pwd')
+    try {
+        $bstr = [Runtime.InteropServices.Marshal]::SecureStringToBSTR($secure)
+        $plain = [Runtime.InteropServices.Marshal]::PtrToStringBSTR($bstr)
+        if ([string]::IsNullOrEmpty($plain) -or $plain -match '[\r\n\x00]') { throw 'Credentials must contain one non-empty line.' }
+        $stream = [IO.File]::Open($temporary, [IO.FileMode]::CreateNew, [IO.FileAccess]::Write, [IO.FileShare]::None)
+        try { $bytes = [Text.Encoding]::UTF8.GetBytes($plain); $stream.Write($bytes,0,$bytes.Length); [Array]::Clear($bytes,0,$bytes.Length) }
+        finally { $stream.Dispose() }
+        return $temporary
+    } finally {
+        $plain = $null
+        if ($bstr -ne [IntPtr]::Zero) { [Runtime.InteropServices.Marshal]::ZeroFreeBSTR($bstr) }
+        $secure.Dispose()
+    }
+}
+
+function Remove-XauPasswordFile {
+    param([string]$Path, [string]$SecretDirectory)
+    if (-not $Path) { return }
+    $absolute = [IO.Path]::GetFullPath($Path)
+    $parent = [IO.Path]::GetFullPath($SecretDirectory).TrimEnd([IO.Path]::DirectorySeparatorChar)
+    if ([IO.Path]::GetDirectoryName($absolute) -ne $parent -or [IO.Path]::GetFileName($absolute) -notmatch '^session-[a-f0-9]{32}\.pwd$') { throw 'Refusing to remove a path outside this task secret directory.' }
+    if (Test-Path -LiteralPath $absolute) { Remove-Item -LiteralPath $absolute }
+}
+
+function Invoke-XauProcess {
+    param([string]$FilePath, [string[]]$Arguments, [string]$RunDirectory, [int]$TimeoutSeconds, [scriptblock]$Pulse)
+    $info = [Diagnostics.ProcessStartInfo]::new()
+    $info.FileName = $FilePath
+    $info.WorkingDirectory = $RunDirectory
+    $info.UseShellExecute = $false
+    $info.CreateNoWindow = $true
+    $info.RedirectStandardOutput = $true
+    $info.RedirectStandardError = $true
+    foreach ($argument in $Arguments) { $info.ArgumentList.Add($argument) }
+    $process = [Diagnostics.Process]::new()
+    $process.StartInfo = $info
+    $started = $false
+    $outStream = $null; $errStream = $null; $outCopy = $null; $errCopy = $null
+    try {
+        $outStream = [IO.File]::Open((Join-Path $RunDirectory 'stdout.log'), 'CreateNew','Write','Read')
+        $errStream = [IO.File]::Open((Join-Path $RunDirectory 'stderr.log'), 'CreateNew','Write','Read')
+        if (-not $process.Start()) { throw 'CLI did not start.' }
+        $started = $true
+        $outCopy = $process.StandardOutput.BaseStream.CopyToAsync($outStream)
+        $errCopy = $process.StandardError.BaseStream.CopyToAsync($errStream)
+        $watch = [Diagnostics.Stopwatch]::StartNew()
+        while (-not $process.WaitForExit(1000)) {
+            if ($watch.Elapsed.TotalSeconds -ge $TimeoutSeconds) {
+                $process.Kill($true); $process.WaitForExit(); throw 'CLI timeout: process tree stopped; attempt not completed.'
+            }
+            if ($Pulse) { & $Pulse }
+        }
+        $null = $outCopy.GetAwaiter().GetResult(); $null = $errCopy.GetAwaiter().GetResult()
+        return $process.ExitCode
+    } finally {
+        if ($started -and -not $process.HasExited) { $process.Kill($true); $process.WaitForExit() }
+        if ($null -ne $outCopy) { try { $null = $outCopy.GetAwaiter().GetResult() } catch { } }
+        if ($null -ne $errCopy) { try { $null = $errCopy.GetAwaiter().GetResult() } catch { } }
+        if ($outStream) { $outStream.Dispose() }; if ($errStream) { $errStream.Dispose() }; $process.Dispose()
+    }
+}
+
+function Test-XauReports {
+    param([string]$RunDirectory)
+    foreach ($name in @('report.html','report.json')) {
+        $path = Join-Path $RunDirectory $name
+        if (-not (Test-Path -LiteralPath $path -PathType Leaf) -or (Get-Item -LiteralPath $path).Length -lt 2) { throw "Missing/empty native $name; this is not a completed backtest." }
+    }
+    $report = Get-Content -LiteralPath (Join-Path $RunDirectory 'report.json') -Raw | ConvertFrom-Json -AsHashtable
+    if ($null -eq $report -or $report -isnot [Collections.IDictionary] -or $report.Count -eq 0) { throw 'Native report must be a non-empty JSON object.' }
+    foreach ($log in @('stdout.log','stderr.log')) {
+        if (Select-String -LiteralPath (Join-Path $RunDirectory $log) -Pattern 'BLOCKED:|HALT: unhandled exception|HALT: cannot restore risk state' -Quiet) {
+            throw 'Bot guard/initialization failure in CLI logs. Inspect the private logs.'
+        }
+    }
+    # Producing a report is operational completion, not a profitability/research pass.
+}
+
+function New-XauTaskXml {
+    param([string]$User, [string]$PowerShellPath, [string]$RunnerPath, [string]$ConfigPath, [datetimeoffset]$Start = [datetimeoffset]::Now)
+    foreach ($path in @($PowerShellPath,$RunnerPath,$ConfigPath)) {
+        if (-not [IO.Path]::IsPathFullyQualified($path) -or $path -match '[\r\n\x00"]') { throw 'Invalid task path.' }
+    }
+    $escape = { param($value) [Security.SecurityElement]::Escape([string]$value) }
+    $arguments = '-NoProfile -NonInteractive -File "' + $RunnerPath + '" -ConfigPath "' + $ConfigPath + '"'
+    $boundary = $Start.ToString('yyyy-MM-ddT00:00:00zzz', [Globalization.CultureInfo]::InvariantCulture)
+    return @"
+<?xml version="1.0" encoding="UTF-16"?>
+<Task version="1.4" xmlns="http://schemas.microsoft.com/windows/2004/02/mit/task">
+  <RegistrationInfo><Description>Demo-only XAU backtest queue; no real-time trading command.</Description></RegistrationInfo>
+  <Triggers>
+    <BootTrigger><Enabled>true</Enabled><Delay>PT2M</Delay></BootTrigger>
+    <CalendarTrigger><Repetition><Interval>PT15M</Interval><Duration>P1D</Duration><StopAtDurationEnd>false</StopAtDurationEnd></Repetition><StartBoundary>$boundary</StartBoundary><Enabled>true</Enabled><ScheduleByDay><DaysInterval>1</DaysInterval></ScheduleByDay></CalendarTrigger>
+  </Triggers>
+  <Principals><Principal id="Worker"><UserId>$(& $escape $User)</UserId><LogonType>Password</LogonType><RunLevel>LeastPrivilege</RunLevel></Principal></Principals>
+  <Settings><MultipleInstancesPolicy>IgnoreNew</MultipleInstancesPolicy><DisallowStartIfOnBatteries>false</DisallowStartIfOnBatteries><StopIfGoingOnBatteries>false</StopIfGoingOnBatteries><StartWhenAvailable>true</StartWhenAvailable><Enabled>true</Enabled><ExecutionTimeLimit>PT8H</ExecutionTimeLimit><RestartOnFailure><Interval>PT5M</Interval><Count>3</Count></RestartOnFailure></Settings>
+  <Actions Context="Worker"><Exec><Command>$(& $escape $PowerShellPath)</Command><Arguments>$(& $escape $arguments)</Arguments><WorkingDirectory>$(& $escape ([IO.Path]::GetDirectoryName($RunnerPath)))</WorkingDirectory></Exec></Actions>
+</Task>
+"@
+}
+
+Export-ModuleMember -Function *-Xau*

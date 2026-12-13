@@ -23,6 +23,9 @@ jobs:
       - name: Compile against actual pinned cTrader package
         shell: bash
         run: dotnet build src/XauDemoBot/XauDemoBot.csproj -c Release --nologo -p:AlgoPublish=false | tee evidence/native-build.txt
+      - name: Compile .NET 8 release for current cTrader CLI
+        shell: bash
+        run: dotnet build src/XauDemoBot.Cli/XauDemoBot.Cli.csproj -c Release --nologo -p:AlgoPublish=false | tee evidence/cli-net8-build.txt
       - name: Verify algo output and record source fingerprints
         shell: bash
         run: |
@@ -33,6 +36,27 @@ jobs:
           cmp -- "${algos[0]}" package/XauDemoBot.algo
           sha256sum src/XauDemoBot/*.cs src/XauDemoBot/*.csproj > evidence/source-sha256.txt
           sha256sum "${algos[0]}" package/XauDemoBot.algo > evidence/algo-sha256.txt
+          mapfile -t cli_algos < <(find src/XauDemoBot.Cli/bin/Release/net8.0 -maxdepth 1 -type f -name '*.algo')
+          test "${#cli_algos[@]}" -eq 1
+          mkdir -p package/cli-net8
+          cp -- "${cli_algos[0]}" package/cli-net8/XauDemoBot.Cli.algo
+          cmp -- "${cli_algos[0]}" package/cli-net8/XauDemoBot.Cli.algo
+          python3 - <<'PY'
+          import hashlib, json, os
+          from pathlib import Path
+          algo = Path('package/cli-net8/XauDemoBot.Cli.algo')
+          manifest = {'targetFramework': 'net8.0', 'sourceCommit': os.environ['GITHUB_SHA'], 'algoFile': algo.name,
+                      'sha256': hashlib.sha256(algo.read_bytes()).hexdigest(), 'marketBacktestPerformed': False}
+          algo.with_name('build-manifest.json').write_text(json.dumps(manifest, indent=2) + '\n')
+          PY
+      - name: Inspect current official CLI with no account credentials
+        shell: bash
+        run: |
+          docker pull ghcr.io/spotware/ctrader-console:latest
+          docker image inspect ghcr.io/spotware/ctrader-console:latest --format '{{json .RepoDigests}}' > evidence/cli-image-digest.json
+          docker run --rm ghcr.io/spotware/ctrader-console:latest --version | tee evidence/cli-version.txt
+          docker run --rm ghcr.io/spotware/ctrader-console:latest --help | tee evidence/cli-help.txt
+          docker run --rm --mount type=bind,src="$PWD/package/cli-net8",dst=/algos,readonly ghcr.io/spotware/ctrader-console:latest metadata /algos/XauDemoBot.Cli.algo | tee evidence/cli-metadata.txt
       - name: Retain build evidence and algo if produced
         if: always()
         uses: actions/upload-artifact@v4
@@ -41,4 +65,19 @@ jobs:
           if-no-files-found: error
           path: |
             evidence/
-            package/XauDemoBot.algo
+            package/
+  windows-vps-tests:
+    runs-on: windows-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - name: Test Windows runner with explicitly fake CLI and dummy credentials
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force -Path evidence | Out-Null
+          ./tests/WindowsVps/Test-WindowsVps.ps1 -ReportPath evidence/vps-tests.json
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: windows-vps-fixture-evidence
+          path: evidence/
