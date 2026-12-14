@@ -8,3 +8,7 @@ outputs/
 *.suo
 *.algo
 *.log
+*.dpapi
+*.pwd
+**/config.local.json
+package/

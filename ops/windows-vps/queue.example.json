@@ -1,0 +1,10 @@
+{
+  "schemaVersion": 1,
+  "jobs": [
+    { "id": "smoke-2026-nov-500", "startUtc": "2026-11-01T00:00:00Z", "endUtc": "2026-12-01T00:00:00Z", "balance": 500 },
+    { "id": "development-2024-2025-500", "startUtc": "2024-01-01T00:00:00Z", "endUtc": "2026-01-01T00:00:00Z", "balance": 500 },
+    { "id": "development-2024-2025-1000", "startUtc": "2024-01-01T00:00:00Z", "endUtc": "2026-01-01T00:00:00Z", "balance": 1000 },
+    { "id": "comparison-2026-500", "startUtc": "2026-01-01T00:00:00Z", "endUtc": "2026-12-01T00:00:00Z", "balance": 500 },
+    { "id": "comparison-2026-1000", "startUtc": "2026-01-01T00:00:00Z", "endUtc": "2026-12-01T00:00:00Z", "balance": 1000 }
+  ]
+}
