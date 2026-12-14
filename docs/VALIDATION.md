@@ -1,4 +1,4 @@
-# Validation record - 12 December 2026 (Asia/Bangkok)
+# Validation record — 12 December 2026 (Asia/Bangkok)
 
 ## Repository and prior source
 
@@ -20,4 +20,4 @@ The first native CI run **passed**: [run 48988608636](https://github.com/aabbza0
 
 The native generator in this layout emits a directory-derived `src.algo` name. CI requires exactly one generated algorithm, copies its bytes to `package/XauDemoBot.algo`, verifies byte equality with `cmp`, and records both SHA-256 values. This gives the download a stable name without changing the compiled algorithm. The packaging check must pass before using the final download.
 
-There is no new V6 net profit, profit factor, market drawdown, or win rate to report from local tests. Follow the Demo runbook for the native market validation that remains outstanding.
+There is no new V6 net profit, profit factor, market drawdown, or win rate to report from these local tests. The initial native GUI deployment run on 14 December is recorded separately in [VPS_ACCEPTANCE.md](VPS_ACCEPTANCE.md); its zero-trade display is pending log/report acceptance. Follow the Demo runbook for the remaining native market validation.
