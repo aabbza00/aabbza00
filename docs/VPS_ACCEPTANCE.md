@@ -24,12 +24,20 @@
 
 The first download progressed from 0% to 82%, then the GUI returned to an enabled Backtesting start control with the simulation clock at **01/12/2026 23:59:59**, simulated balance/equity USD 500, net USD 0, and an empty trade-history table. Thus the GUI end-date selector includes that calendar day; do not call it identical to the queue's CLI midnight end boundary without checking CLI semantics.
 
-This is an initial observed run, **not yet an accepted smoke test**. The startup/log entries have not yet been inspected and the native report has not yet been exported. Zero trades do not establish either profitability or correct strategy execution. Check for `START`, `BLOCKED`, exceptions, warmup, and risk/sizing skips before deciding whether to extend the sample or change diagnostics. Do not loosen risk limits to force trades.
+The full visible native log was subsequently inspected from start through stop. It contains `START: Demo only; mode=SilentBacktesting; currency=USD; equity=500`, four `SKIP: risk budget / minimum volume.` entries (6 November 11:45, 10 November 01:15, 16 November 20:30, and 24 November 12:15, as displayed by the UTC application clock), stale-bar skips around the daily trading break, and the final stopped entry at 1 December 23:59:59. No `BLOCKED`, `HALT`, or exception appears in that inspected run log. The sizing rejection is expected to prevent forcing a minimum lot above the configured budget; its current message does not expose the exact computed volume/stop inputs.
+
+The native HTML report was saved on the VPS as `C:\XauDemo\gui-smoke-20261214-500.html` and opened successfully. It confirms XauDemoBot, XAUUSD/m15, server tick data, initial/ending balance and ending equity USD 500, and net USD 0. No claim is made that this private report was transferred to this repository or independently hashed.
+
+This accepts the GUI startup/completion and risk-skip observation only. There were no fills, so native order placement, SL/TP execution, trade costs, and drawdown behavior under actual trades are still untested. Zero trades do not establish profitability. Keep the existing risk limits; do not raise risk or round volume upward merely to force trades.
+
+## Installed Windows CLI metadata
+
+The user ran the installed CLI on the VPS. Its visible output reports version **5.10.37.60624** and successfully reads the staged algorithm metadata: `Name=XauDemoBot`, `Type=cBot`, `AccessRights=None`, `BacktestOnly=true`, and the pinned risk ceilings. This check needs no trading credential and does not execute a broker backtest. CLI help/authentication and an actual CLI run remain outstanding.
 
 ## Remaining acceptance gates
 
-- Inspect and preserve the native GUI log and exported report.
-- Run the installed Windows CLI version/help and metadata checks. The executable is present in the Spotware installation, but it has not yet been executed through a remote shell.
+- Preserve the full native GUI log file and hash the local report; the visible log and exported report have been inspected.
+- Check the installed CLI help and complete authentication for its first broker backtest; version and metadata checks have passed.
 - Create the private local config, verify the matching algorithm hash, initialize the owner-bound DPAPI credential, and verify the exact Demo account.
 - Run the first fixed queue job through the real CLI; check its HTML/JSON/log evidence and account/period/settings.
 - Install Task Scheduler under the same Windows owner, test a scheduled invocation, and verify behavior after a reboot/disconnected session.
