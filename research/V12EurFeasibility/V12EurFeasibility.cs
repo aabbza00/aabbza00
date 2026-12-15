@@ -107,6 +107,7 @@ namespace cAlgo.Robots
             double bid=Symbol.Bid, ask=Symbol.Ask;
             if (!Positive(bid)||!Positive(ask)||ask<bid) return;
             ShadowTick(now,bid,ask);
+            V141Tick(now,bid,ask);
             EdgeTick(now,bid,ask);
             foreach(var model in _models) {
                 var p=model.Pending;
@@ -434,6 +435,7 @@ namespace cAlgo.Robots
             double buy=Math.Max(atr,mid-lo+0.2*atr)/_pip;
             double sell=Math.Max(atr,hi-mid+0.2*atr)/_pip;
             f.Ready++;
+            if(f.Minutes==60) V141Enter(bars,i,bid,ask,spread,fee,atr);
             V14Add(f.Rows[0],atr/_pip,spread,fee);
             V14Add(f.Rows[1],1.5*atr/_pip,spread,fee);
             V14Add(f.Rows[2],buy,spread,fee);
@@ -462,6 +464,65 @@ namespace cAlgo.Robots
                 }
             }
             Print("V14 COMPLETE: feasibility only; no order operations.");
+        }
+        // V14.1: predeclared H1 ATR1.5 fallback, separate non-overlapping horizon ledgers.
+        // Markouts only: no orders, no SL/TP simulation and no account mutations.
+        private sealed class V141Sample {
+            public DateTime Due;
+            public int Side, RandomSide;
+            public double Bid, Ask, Fee;
+        }
+        private sealed class V141Horizon {
+            public readonly int Hours;
+            public readonly Random Rng;
+            public int Eligible, Outside, Invalid, Busy, Opened, N, Missing, Wins5;
+            public double SumA2, SumB2, SumA5, SumB5, SumRandom5, SumMid;
+            public V141Sample P;
+            public V141Horizon(int hours) { Hours=hours; Rng=new Random(140100+hours); }
+        }
+        private readonly V141Horizon[] _v141 = {new V141Horizon(4),new V141Horizon(8)};
+        private void V141Enter(Bars bars,int i,double bid,double ask,double spread,double fee,double atr) {
+            double stop=1.5*atr/_pip;
+            if(spread>1.5 || Risk(stop,spread,5,_value,fee)>Budget ||
+                (spread+5)*_value+fee>0.35*stop*_value)return;
+            DateTime now=Server.TimeInUtc;
+            double a=bars.ClosePrices[i], b=bars.ClosePrices[i-12];
+            foreach(var h in _v141) {
+                h.Eligible++;
+                // No overnight or rollover: complete before 21 UTC on the same weekday.
+                DateTime due=now.AddHours(h.Hours);
+                if(now.DayOfWeek==DayOfWeek.Saturday || now.DayOfWeek==DayOfWeek.Sunday ||
+                    due.Date!=now.Date || due.TimeOfDay>=TimeSpan.FromHours(21)) {h.Outside++;continue;}
+                if(!Positive(a)||!Positive(b)||a==b||bars.OpenTimes[i]-bars.OpenTimes[i-12]!=TimeSpan.FromHours(12)) {h.Invalid++;continue;}
+                if(h.P!=null){h.Busy++;continue;}
+                h.Opened++;
+                h.P=new V141Sample {Due=due, Side=a>b?1:-1, RandomSide=h.Rng.Next(2)==0?1:-1,Bid=bid,Ask=ask,Fee=fee};
+            }
+        }
+        private void V141Tick(DateTime now,double bid,double ask) {
+            foreach(var h in _v141) {
+                var p=h.P;
+                if(p==null||now<p.Due)continue;
+                h.P=null;
+                if((now-p.Due).TotalSeconds>60){h.Missing++;continue;}
+                double buy=(bid-p.Ask)/_pip*_value, sell=(p.Bid-ask)/_pip*_value;
+                double a=p.Side>0?buy:sell, b=p.Side>0?sell:buy;
+                double mid=p.Side*((bid+ask)-(p.Bid+p.Ask))/2/_pip*_value;
+                double random=p.RandomSide>0?buy:sell;
+                double c2=p.Fee+2*_value,c5=p.Fee+5*_value;
+                h.N++;h.SumMid+=mid;h.SumA2+=a-c2;h.SumB2+=b-c2;
+                h.SumA5+=a-c5;h.SumB5+=b-c5;h.SumRandom5+=random-c5;
+                if(a-c5>0)h.Wins5++;
+            }
+        }
+        private void V141Finish() {
+            foreach(var h in _v141) {
+                double Avg(double x)=>h.N>0?x/h.N:double.NaN;
+                Print(string.Format(CultureInfo.InvariantCulture,
+                    "V14.1 EDGE: hours={0}; eligible={1}; outside={2}; invalid={3}; busy={4}; opened={5}; n={6}; missing={7}; censored={8}; midA={9:F6}; net2A={10:F6}; net2B={11:F6}; net5A={12:F6}; net5B={13:F6}; random5={14:F6}; wins5={15}",
+                    h.Hours,h.Eligible,h.Outside,h.Invalid,h.Busy,h.Opened,h.N,h.Missing,h.P==null?0:1,Avg(h.SumMid),Avg(h.SumA2),Avg(h.SumB2),Avg(h.SumA5),Avg(h.SumB5),Avg(h.SumRandom5),h.Wins5));
+            }
+            Print("V14.1 COMPLETE: markouts only; no order operations.");
         }
         private static bool Positive(double x) => double.IsFinite(x) && x > 0;
         private static double Risk(double stop, double spread, double slip, double value, double fee)
@@ -539,6 +600,7 @@ namespace cAlgo.Robots
             ShadowFinish();
             EdgeFinish();
             V14Finish();
+            V141Finish();
             Print(string.Format(CultureInfo.InvariantCulture,"V12.3 SUMMARY: ready={0}; warmup={1}; gap={2}; outside={3}; invalid={4}",_longReady,_longWarmup,_longGap,_longOutside,_longInvalid));
             Print("V12.3 COMPLETE: virtual ledgers only; no order operations.");
             Print("V12 COMPLETE: no order operations; utc=" + Server.TimeInUtc.ToString("yyyy-MM-dd'T'HH:mm:ss'Z'",CultureInfo.InvariantCulture));
