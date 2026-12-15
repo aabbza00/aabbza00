@@ -50,6 +50,87 @@ namespace cAlgo.Robots
             public double TrendNet, CounterNet;
         }
 
+        // Independent 30-minute markouts; baseline V11 remains intact.
+        private sealed class StudyObservation
+        {
+            public DateTime Due;
+            public double Bid, Ask, Atr, Spread;
+            public int Side, Hour;
+            public bool SpreadPass;
+        }
+        private sealed class StudyStats
+        {
+            public int N, Pass05, Pass075, Pass15;
+            public double Mid, QuoteA, QuoteB;
+        }
+        private readonly List<StudyObservation> _studyPending = new List<StudyObservation>();
+        private readonly SortedDictionary<string, StudyStats> _study = new SortedDictionary<string, StudyStats>(StringComparer.Ordinal);
+        private int _studySamples, _studyMissing;
+
+        private void StudyBar(DateTime now, double bid, double ask, double atr,
+            double fast, double slow, double close, double spread)
+        {
+            int side = close > fast && fast > slow ? 1 : close < fast && fast < slow ? -1 : 0;
+            _studySamples++;
+            _studyPending.Add(new StudyObservation {
+                Due = now.AddMinutes(30), Bid = bid, Ask = ask, Atr = atr,
+                Spread = spread, Side = side, Hour = now.Hour,
+                SpreadPass = spread <= 50 && (ask - bid) / atr <= 0.1
+            });
+        }
+
+        private void StudyAdd(string key, StudyObservation p, double mid, double a, double b)
+        {
+            if (!_study.TryGetValue(key, out StudyStats s)) { s = new StudyStats(); _study.Add(key, s); }
+            s.N++; s.Mid += mid; s.QuoteA += a; s.QuoteB += b;
+            double risk(double multiple) => _units * _pipValue * (multiple * p.Atr / _pip + p.Spread + 10) + _fee;
+            if (p.SpreadPass && risk(0.5) <= 2.50) s.Pass05++;
+            if (p.SpreadPass && risk(0.75) <= 2.50) s.Pass075++;
+            if (p.SpreadPass && risk(1.5) <= 2.50) s.Pass15++;
+        }
+
+        private void StudyTick(DateTime now, double bid, double ask)
+        {
+            for (int i = _studyPending.Count - 1; i >= 0; i--)
+            {
+                var p = _studyPending[i];
+                if (now < p.Due) continue;
+                _studyPending.RemoveAt(i);
+                if ((now - p.Due).TotalSeconds > 60) { _studyMissing++; continue; }
+                double scale = _pipValue * _units / _pip;
+                double buy = (bid - p.Ask) * scale;
+                double sell = (p.Bid - ask) * scale;
+                double mid = ((bid + ask) - (p.Bid + p.Ask)) * 0.5 * scale;
+                // A/B: trend/counter for aligned bars; buy/sell for mixed bars.
+                double a = p.Side < 0 ? sell : buy;
+                double b = p.Side < 0 ? buy : sell;
+                if (p.Side < 0) mid = -mid;
+                if (p.Side == 0) { StudyAdd("mixed_buy_sell", p, mid, a, b); continue; }
+                StudyAdd("aligned_all", p, mid, a, b);
+                StudyAdd(p.Side > 0 ? "direction_up" : "direction_down", p, mid, a, b);
+                StudyAdd(p.Hour < 7 ? "utc_00_07" : p.Hour < 13 ? "utc_07_13" : p.Hour < 21 ? "utc_13_21" : "utc_21_24", p, mid, a, b);
+                StudyAdd(p.Atr < 2 ? "atr_lt2" : p.Atr < 4 ? "atr_2_4" : "atr_ge4", p, mid, a, b);
+                StudyAdd(p.Spread <= 1.5 ? "spread_le1.5" : p.Spread <= 3 ? "spread_1.5_3" : "spread_gt3", p, mid, a, b);
+                StudyAdd(p.SpreadPass ? "spread_filter_pass" : "spread_filter_fail", p, mid, a, b);
+            }
+        }
+
+        private void StudyFinish()
+        {
+            Print("V11.1 SUMMARY: samples={0}; missing={1}; censored={2}; feePerSample={3}; slip10PerSample={4}",
+                _studySamples, _studyMissing, _studyPending.Count, _fee, 10 * _units * _pipValue);
+            foreach (var kv in _study)
+            {
+                var s = kv.Value;
+                double a = s.QuoteA / s.N, b = s.QuoteB / s.N;
+                double slip = _units * _pipValue;
+                Print(string.Format(CultureInfo.InvariantCulture,
+                    "V11.1 COHORT: group={0}; n={1}; midA={2:F4}; quoteA={3:F4}; quoteB={4:F4}; net0A={5:F4}; net0B={6:F4}; net5A={7:F4}; net5B={8:F4}; net10A={9:F4}; net10B={10:F4}; pass05={11}; pass075={12}; pass15={13}",
+                    kv.Key, s.N, s.Mid / s.N, a, b, a - _fee, b - _fee, a - _fee - 5 * slip, b - _fee - 5 * slip,
+                    a - _fee - 10 * slip, b - _fee - 10 * slip, s.Pass05, s.Pass075, s.Pass15));
+            }
+        }
+
         private static bool Positive(double x)
         {
             return double.IsFinite(x) && x > 0;
@@ -140,6 +221,7 @@ namespace cAlgo.Robots
                 return;
 
             double spread = (ask - bid) / _pip;
+            StudyBar(now, bid, ask, atr, fast, slow, close, spread);
 
             if (spread > 50 || (ask - bid) / atr > 0.1)
             {
@@ -185,6 +267,8 @@ namespace cAlgo.Robots
                 return;
 
             var now = Server.TimeInUtc;
+
+            StudyTick(now, bid, ask);
 
             for (int i = _pending.Count - 1; i >= 0; i--)
             {
@@ -276,6 +360,7 @@ namespace cAlgo.Robots
                 }
             }
 
+            StudyFinish();
             Print("V11 COMPLETE: no order operations.");
         }
     }
