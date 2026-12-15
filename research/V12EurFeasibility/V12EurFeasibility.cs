@@ -148,7 +148,7 @@ namespace cAlgo.Robots
         }
         private sealed class ShadowLedger {
             public string Name;
-            public int Slip;
+            public int Slip, HoldMinutes=60, CostBlocked, HeadroomBlocked; public double RR=2; public bool LongStudy;
             public DateTime Day;
             public double Balance=500, Peak=500, DayBase=500, LastMark=500, MaxDD, GrossWin, GrossLoss;
             public bool DailyHalt, Halt;
@@ -194,7 +194,7 @@ namespace cAlgo.Robots
             if(newDay){ShadowClose(s,exit,3);return;}
             ShadowMark(s,s.Balance+ShadowNet(p,exit));
             if(s.Halt||s.DailyHalt){ShadowClose(s,exit,4);return;}
-            if(now>=p.Time.AddMinutes(60)) ShadowClose(s,exit,2);
+            if(now>=p.Time.AddMinutes(s.HoldMinutes)) ShadowClose(s,exit,2);
         }
         private void ShadowTick(DateTime now,double bid,double ask) {
             _shadowBid=bid;_shadowAsk=ask;
@@ -216,8 +216,13 @@ namespace cAlgo.Robots
                 double risk=distance/_pip*_value+cost;
                 double budget=s.Balance*0.005;
                 double headroom=Math.Min(s.Balance-s.DayBase*0.98,s.Balance-s.Peak*0.90);
-                if(!Positive(distance)||!Positive(budget)||!Positive(risk)||risk>Math.Min(budget,headroom)){s.RiskBlocked++;continue;}
-                s.P=new ShadowPosition {Time=now,Side=side,Entry=entry,Stop=entry-side*distance,Target=entry+side*2*distance,Cost=cost,Budget=budget};
+                if(s.LongStudy){
+                    double rawStop=side>0?buy:sell;
+                    if(!Positive(rawStop)||spread+s.Slip+fee/_value>0.35*rawStop){s.CostBlocked++;continue;}
+                    if(!Positive(distance)||!Positive(budget)||!Positive(risk)||risk>budget){s.RiskBlocked++;continue;}
+                    if(risk>headroom){s.HeadroomBlocked++;continue;}
+                }else if(!Positive(distance)||!Positive(budget)||!Positive(risk)||risk>Math.Min(budget,headroom)){s.RiskBlocked++;continue;}
+                s.P=new ShadowPosition {Time=now,Side=side,Entry=entry,Stop=entry-side*distance,Target=entry+side*s.RR*distance,Cost=cost,Budget=budget};
                 s.Opened++;
                 ShadowMark(s,s.Balance+ShadowNet(s.P,side>0?bid:ask));
                 if(s.Halt||s.DailyHalt)ShadowClose(s,side>0?bid:ask,4);
@@ -227,11 +232,69 @@ namespace cAlgo.Robots
             foreach(var s in _shadow){
                 if(s.P!=null)ShadowClose(s,s.P.Side>0?_shadowBid:_shadowAsk,5);
                 double pf=s.GrossLoss>0?s.GrossWin/s.GrossLoss:double.NaN;
+                if(s.LongStudy){
+                    Print(string.Format(CultureInfo.InvariantCulture,
+                        "V12.3 SHADOW: model={0}; slip={1}; candidates={2}; spreadBlocked={3}; costBlocked={4}; riskBlocked={5}; headroomBlocked={6}; busy={7}; haltBlocked={8}; opened={9}; closed={10}; wins={11}; losses={12}; flat={13}; net={14:F5}; grossWin={15:F5}; grossLoss={16:F5}; pf={17:F5}; maxDD={18:F5}; overBudget={19}; stop={20}; target={21}; timeout={22}; dayExit={23}; guardExit={24}; endExit={25}; halted={26}",
+                        s.Name,s.Slip,s.Candidates,s.SpreadBlocked,s.CostBlocked,s.RiskBlocked,s.HeadroomBlocked,s.Busy,s.HaltBlocked,s.Opened,s.Closed,s.Wins,s.Losses,s.Flat,s.Balance-500,s.GrossWin,s.GrossLoss,pf,s.MaxDD,s.OverBudget,s.Stops,s.Targets,s.Timeouts,s.DayExits,s.GuardExits,s.EndExits,s.Halt));
+                    continue;
+                }
                 Print(string.Format(CultureInfo.InvariantCulture,
                     "V12.2 SHADOW: model={0}; slip={1}; candidates={2}; spreadBlocked={3}; riskBlocked={4}; busy={5}; haltBlocked={6}; opened={7}; closed={8}; wins={9}; losses={10}; flat={11}; net={12:F5}; grossWin={13:F5}; grossLoss={14:F5}; pf={15:F5}; maxDD={16:F5}; overBudget={17}; stop={18}; target={19}; timeout={20}; dayExit={21}; guardExit={22}; endExit={23}; halted={24}",
                     s.Name,s.Slip,s.Candidates,s.SpreadBlocked,s.RiskBlocked,s.Busy,s.HaltBlocked,s.Opened,s.Closed,s.Wins,s.Losses,s.Flat,s.Balance-500,s.GrossWin,s.GrossLoss,pf,s.MaxDD,s.OverBudget,s.Stops,s.Targets,s.Timeouts,s.DayExits,s.GuardExits,s.EndExits,s.Halt));
             }
             Print("V12.2 COMPLETE: virtual ledgers only; no order operations.");
+        }
+        // V12.3: M5 host, decisions only on freshly closed M15 bars.
+        private Bars _h4;
+        private ExponentialMovingAverage _h4Ema, _m15Ema;
+        private int _lastM15 = -1, _longReady, _longWarmup, _longGap, _longOutside, _longInvalid;
+        private void LongInit() {
+            _h4 = MarketData.GetBars(TimeFrame.Hour4);
+            _h4Ema = Indicators.ExponentialMovingAverage(_h4.ClosePrices,50);
+            _m15Ema = Indicators.ExponentialMovingAverage(_m15.ClosePrices,20);
+            foreach(string name in new[]{"m15_pullback_rr2","m15_pullback_rr3","m15_breakout_rr2","m15_breakout_rr3"})
+                foreach(int slip in new[]{2,5,10})
+                    _shadow.Add(new ShadowLedger {Name=name,Slip=slip,LongStudy=true,HoldMinutes=240,RR=name.EndsWith("rr3")?3:2});
+        }
+        private void LongBar(DateTime now,double bid,double ask,double spread,double fee) {
+            DateTime cutoff=Bars.OpenTimes.Last(0).AddMinutes(5);
+            if(cutoff.Minute%15!=0)return;
+            int m=ClosedIndex(_m15,cutoff,15);
+            if(m<20){_longWarmup++;return;}
+            if(m<=_lastM15)return;
+            _lastM15=m;
+            if(_m15.OpenTimes[m].AddMinutes(15)!=cutoff){_longGap++;return;}
+            // Restrict to a fixed UTC window to avoid planned overnight holding.
+            if(now.Hour<7||now.Hour>=16){_longOutside++;return;}
+            int h=ClosedIndex(_h1,cutoff,60), q=ClosedIndex(_h4,cutoff,240);
+            if(h<199||q<49){_longWarmup++;return;}
+            double hc=_h1.ClosePrices[h], f=_hFast.Result[h], s=_hSlow.Result[h];
+            double qc=_h4.ClosePrices[q], qe=_h4Ema.Result[q];
+            double c=_m15.ClosePrices[m], prev=_m15.ClosePrices[m-1];
+            double e=_m15Ema.Result[m], pe=_m15Ema.Result[m-1];
+            if(!Positive(hc)||!Positive(f)||!Positive(s)||!Positive(qc)||!Positive(qe)||!Positive(c)||!Positive(prev)||!Positive(e)||!Positive(pe)){_longInvalid++;return;}
+            double hi=double.NegativeInfinity,lo=double.PositiveInfinity,tr=0;
+            double swingHi=double.NegativeInfinity,swingLo=double.PositiveInfinity;
+            for(int j=m;j>m-14;j--){
+                double a=_m15.HighPrices[j],b=_m15.LowPrices[j],pc=_m15.ClosePrices[j-1];
+                if(!Positive(a)||!Positive(b)||!Positive(pc)||a<b){_longInvalid++;return;}
+                tr+=Math.Max(a-b,Math.Max(Math.Abs(a-pc),Math.Abs(b-pc)));
+                if(j>m-3){swingHi=Math.Max(swingHi,a);swingLo=Math.Min(swingLo,b);}
+                if(j<m&&j>=m-8){hi=Math.Max(hi,a);lo=Math.Min(lo,b);}
+            }
+            double atr=tr/14; // simple average of true range on 14 closed M15 bars
+            if(!Positive(atr)){_longInvalid++;return;}
+            _longReady++;
+            int trend=hc>f&&f>s&&qc>qe?1:hc<f&&f<s&&qc<qe?-1:0;
+            int pull=trend==1&&prev<=pe&&c>e?1:trend==-1&&prev>=pe&&c<e?-1:0;
+            int brk=trend==1&&c>hi&&prev<=hi?1:trend==-1&&c<lo&&prev>=lo?-1:0;
+            double mid=(bid+ask)/2;
+            double buy=Math.Max(atr,mid-swingLo+0.2*atr)/_pip;
+            double sell=Math.Max(atr,swingHi-mid+0.2*atr)/_pip;
+            foreach(string rr in new[]{"rr2","rr3"}){
+                ShadowEnter("m15_pullback_"+rr,pull,now,bid,ask,spread,fee,buy,sell);
+                ShadowEnter("m15_breakout_"+rr,brk,now,bid,ask,spread,fee,buy,sell);
+            }
         }
         private static bool Positive(double x) => double.IsFinite(x) && x > 0;
         private static double Risk(double stop, double spread, double slip, double value, double fee)
@@ -251,6 +314,7 @@ namespace cAlgo.Robots
             _atr = Indicators.AverageTrueRange(14, MovingAverageType.WilderSmoothing);
             StudyInit();
             ShadowInit();
+            LongInit();
             _ready = true;
             Print("START: Demo only; mode={0}; currency=USD; equity=500; V12 research only.", RunningMode);
             Print(string.Format(CultureInfo.InvariantCulture,"V12 CONTRACT: minUnits={0}; lot={1}; pip={2}; pipValueMin={3}; budget=2.5",_units,_lot,_pip,_value));
@@ -278,6 +342,7 @@ namespace cAlgo.Robots
             double fee = Math.Max(6 * _units / _lot, 60 * _units * ask / 1000000);
             _samples++;
             StudyBar(now,bid,ask,atr,spread,fee,buy,sell);
+            LongBar(now,bid,ask,spread,fee);
             Add(_rows[0], atr / _pip, spread, fee);
             Add(_rows[1], 1.5 * atr / _pip, spread, fee);
             Add(_rows[2], buy, spread, fee);
@@ -304,6 +369,8 @@ namespace cAlgo.Robots
             }
             StudyFinish();
             ShadowFinish();
+            Print(string.Format(CultureInfo.InvariantCulture,"V12.3 SUMMARY: ready={0}; warmup={1}; gap={2}; outside={3}; invalid={4}",_longReady,_longWarmup,_longGap,_longOutside,_longInvalid));
+            Print("V12.3 COMPLETE: virtual ledgers only; no order operations.");
             Print("V12 COMPLETE: no order operations; utc=" + Server.TimeInUtc.ToString("yyyy-MM-dd'T'HH:mm:ss'Z'",CultureInfo.InvariantCulture));
         }
     }
