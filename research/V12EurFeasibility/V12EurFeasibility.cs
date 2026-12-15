@@ -393,6 +393,76 @@ namespace cAlgo.Robots
             }
             Print("V13 COMPLETE: paired markouts only; no order operations.");
         }
+        // V14.0: risk/cost feasibility only; sample each freshly closed H1/H4 bar once.
+        // All distances measured from entry mid; spread is reserved once, separately.
+        private sealed class V14Row {
+            public int N, Pass2, Pass5, Pass10, Joint2, Joint5, Joint10;
+            public double StopSum, RiskSum, MaxStop;
+        }
+        private sealed class V14Frame {
+            public string Name;
+            public int Minutes, Ready, Warmup, Invalid, Gap;
+            public DateTime LastSeen = DateTime.MinValue;
+            public readonly V14Row[] Rows = {new V14Row(),new V14Row(),new V14Row(),new V14Row(),new V14Row()};
+            public V14Frame(string name,int minutes) { Name=name; Minutes=minutes; }
+        }
+        private readonly V14Frame _v14H1=new V14Frame("H1",60), _v14H4=new V14Frame("H4",240);
+        private readonly string[] _v14Names={"atr1","atr15","structure_buy","structure_sell","structure_both"};
+        private void V14Bar(DateTime now,double bid,double ask,double spread,double fee) {
+            DateTime cutoff=Bars.OpenTimes.Last(0).AddMinutes(5);
+            V14Sample(_v14H1,_h1,cutoff,bid,ask,spread,fee);
+            V14Sample(_v14H4,_h4,cutoff,bid,ask,spread,fee);
+        }
+        private void V14Sample(V14Frame f,Bars bars,DateTime cutoff,double bid,double ask,double spread,double fee) {
+            int i=ClosedIndex(bars,cutoff,f.Minutes);
+            if(i<0 || i>=bars.Count)return;
+            DateTime closed=bars.OpenTimes[i].AddMinutes(f.Minutes);
+            if(closed<=f.LastSeen)return;
+            f.LastSeen=closed;
+            // Do not substitute a stale quote or use a still-forming higher-timeframe bar.
+            if(closed!=cutoff){f.Gap++;return;}
+            if(i<14){f.Warmup++;return;}
+            double tr=0,lo=double.PositiveInfinity,hi=double.NegativeInfinity;
+            for(int j=i;j>i-14;j--){
+                double h=bars.HighPrices[j],l=bars.LowPrices[j],pc=bars.ClosePrices[j-1];
+                if(!Positive(h)||!Positive(l)||!Positive(pc)||h<l){f.Invalid++;return;}
+                tr+=Math.Max(h-l,Math.Max(Math.Abs(h-pc),Math.Abs(l-pc)));
+                if(j>i-3){lo=Math.Min(lo,l);hi=Math.Max(hi,h);}
+            }
+            double atr=tr/14, mid=(bid+ask)/2;
+            if(!Positive(atr)||!Positive(mid)||!double.IsFinite(spread)||spread<0||!Positive(fee)){f.Invalid++;return;}
+            double buy=Math.Max(atr,mid-lo+0.2*atr)/_pip;
+            double sell=Math.Max(atr,hi-mid+0.2*atr)/_pip;
+            f.Ready++;
+            V14Add(f.Rows[0],atr/_pip,spread,fee);
+            V14Add(f.Rows[1],1.5*atr/_pip,spread,fee);
+            V14Add(f.Rows[2],buy,spread,fee);
+            V14Add(f.Rows[3],sell,spread,fee);
+            // For paired controls, BOTH sides must pass risk and cost independently.
+            V14Add(f.Rows[4],Math.Max(buy,sell),spread,fee,Math.Min(buy,sell));
+        }
+        private void V14Add(V14Row r,double stop,double spread,double fee,double costStop=0) {
+            if(costStop<=0)costStop=stop;
+            double risk2=Risk(stop,spread,2,_value,fee);
+            double risk5=Risk(stop,spread,5,_value,fee);
+            double risk10=Risk(stop,spread,10,_value,fee);
+            double denom=costStop*_value;
+            // Cost-to-stop proxy: full spread + round-trip fee + slip reserve <=35% of SL value.
+            r.N++;r.StopSum+=stop;r.RiskSum+=risk2;r.MaxStop=Math.Max(r.MaxStop,stop);
+            if(risk2<=Budget){r.Pass2++;if(spread<=1.5 && ((spread+2)*_value+fee)<=0.35*denom)r.Joint2++;}
+            if(risk5<=Budget){r.Pass5++;if(spread<=1.5 && ((spread+5)*_value+fee)<=0.35*denom)r.Joint5++;}
+            if(risk10<=Budget){r.Pass10++;if(spread<=1.5 && ((spread+10)*_value+fee)<=0.35*denom)r.Joint10++;}
+        }
+        private void V14Finish() {
+            foreach(var f in new[]{_v14H1,_v14H4}){
+                Print(string.Format(CultureInfo.InvariantCulture,"V14 FRAME: tf={0}; ready={1}; warmup={2}; gap={3}; invalid={4}",f.Name,f.Ready,f.Warmup,f.Gap,f.Invalid));
+                for(int i=0;i<f.Rows.Length;i++){
+                    var r=f.Rows[i];
+                    Print(string.Format(CultureInfo.InvariantCulture,"V14 ROW: tf={0}; model={1}; n={2}; pass2={3}; pass5={4}; pass10={5}; joint2={6}; joint5={7}; joint10={8}; avgStop={9:F6}; maxStop={10:F6}; avgRisk2={11:F6}",f.Name,_v14Names[i],r.N,r.Pass2,r.Pass5,r.Pass10,r.Joint2,r.Joint5,r.Joint10,r.N>0?r.StopSum/r.N:0,r.MaxStop,r.N>0?r.RiskSum/r.N:0));
+                }
+            }
+            Print("V14 COMPLETE: feasibility only; no order operations.");
+        }
         private static bool Positive(double x) => double.IsFinite(x) && x > 0;
         private static double Risk(double stop, double spread, double slip, double value, double fee)
             => (stop + spread + slip) * value + fee;
@@ -440,6 +510,7 @@ namespace cAlgo.Robots
             _samples++;
             StudyBar(now,bid,ask,atr,spread,fee,buy,sell);
             LongBar(now,bid,ask,spread,fee);
+            V14Bar(now,bid,ask,spread,fee);
             Add(_rows[0], atr / _pip, spread, fee);
             Add(_rows[1], 1.5 * atr / _pip, spread, fee);
             Add(_rows[2], buy, spread, fee);
@@ -467,6 +538,7 @@ namespace cAlgo.Robots
             StudyFinish();
             ShadowFinish();
             EdgeFinish();
+            V14Finish();
             Print(string.Format(CultureInfo.InvariantCulture,"V12.3 SUMMARY: ready={0}; warmup={1}; gap={2}; outside={3}; invalid={4}",_longReady,_longWarmup,_longGap,_longOutside,_longInvalid));
             Print("V12.3 COMPLETE: virtual ledgers only; no order operations.");
             Print("V12 COMPLETE: no order operations; utc=" + Server.TimeInUtc.ToString("yyyy-MM-dd'T'HH:mm:ss'Z'",CultureInfo.InvariantCulture));
