@@ -524,6 +524,31 @@ namespace cAlgo.Robots
             }
             Print("V14.1 COMPLETE: markouts only; no order operations.");
         }
+        // V15.0: export closed M5 bar data and first available post-close quote.
+        // Research only. A stale quote is not an executable entry at the bar close.
+        private long _v15LastOpen = long.MinValue;
+        private int _v15Seen, _v15Emitted, _v15Invalid;
+        private static long V15Millis(DateTime time) =>
+            new DateTimeOffset(DateTime.SpecifyKind(time, DateTimeKind.Utc)).ToUnixTimeMilliseconds();
+        private void V15ExportBar() {
+            _v15Seen++;
+            if (Bars.Count < 1) { _v15Invalid++; return; }
+            long open = V15Millis(Bars.OpenTimes.Last(0)), quote = V15Millis(Server.TimeInUtc);
+            double o=Bars.OpenPrices.Last(0), h=Bars.HighPrices.Last(0), l=Bars.LowPrices.Last(0), c=Bars.ClosePrices.Last(0);
+            double v=Bars.TickVolumes.Last(0), bid=Symbol.Bid, ask=Symbol.Ask;
+            if(open<=_v15LastOpen || quote<open+300000 || !Positive(o)||!Positive(h)||!Positive(l)||!Positive(c)||
+                h<Math.Max(o,c)||l>Math.Min(o,c)||!double.IsFinite(v)||v<0||!Positive(bid)||!Positive(ask)||ask<bid) {
+                _v15Invalid++; return;
+            }
+            _v15LastOpen=open;
+            _v15Emitted++;
+            Print(string.Format(CultureInfo.InvariantCulture,"V15.0 BAR: {0},{1},{2:R},{3:R},{4:R},{5:R},{6:R},{7:R},{8:R}",
+                open,quote,o,h,l,c,v,bid,ask));
+        }
+        private void V15ExportFinish() {
+            Print(string.Format(CultureInfo.InvariantCulture,"V15.0 SUMMARY: seen={0}; emitted={1}; invalid={2}",_v15Seen,_v15Emitted,_v15Invalid));
+            Print("V15.0 COMPLETE: local bar export only; no order operations.");
+        }
         private static bool Positive(double x) => double.IsFinite(x) && x > 0;
         private static double Risk(double stop, double spread, double slip, double value, double fee)
             => (stop + spread + slip) * value + fee;
@@ -550,6 +575,7 @@ namespace cAlgo.Robots
         protected override void OnBarClosed()
         {
             if (!_ready) return;
+            V15ExportBar();
             if (Bars.Count < 202) { _warmup++; return; }
             var now = Server.TimeInUtc;
             double age = (now - Bars.OpenTimes.Last(0).AddMinutes(5)).TotalSeconds;
@@ -601,6 +627,7 @@ namespace cAlgo.Robots
             EdgeFinish();
             V14Finish();
             V141Finish();
+            V15ExportFinish();
             Print(string.Format(CultureInfo.InvariantCulture,"V12.3 SUMMARY: ready={0}; warmup={1}; gap={2}; outside={3}; invalid={4}",_longReady,_longWarmup,_longGap,_longOutside,_longInvalid));
             Print("V12.3 COMPLETE: virtual ledgers only; no order operations.");
             Print("V12 COMPLETE: no order operations; utc=" + Server.TimeInUtc.ToString("yyyy-MM-dd'T'HH:mm:ss'Z'",CultureInfo.InvariantCulture));
