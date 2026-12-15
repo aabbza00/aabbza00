@@ -151,7 +151,19 @@ function Remove-XauPasswordFile {
 }
 
 function Invoke-XauProcess {
-    param([string]$FilePath, [string[]]$Arguments, [string]$RunDirectory, [int]$TimeoutSeconds, [scriptblock]$Pulse)
+    param(
+        [string]$FilePath,
+        [string[]]$Arguments,
+        [string]$RunDirectory,
+        [int]$TimeoutSeconds,
+        [scriptblock]$Pulse,
+        [ref]$CompletionMode
+    )
+
+    if ($null -ne $CompletionMode) {
+        $CompletionMode.Value = 'native-exit'
+    }
+
     $info = [Diagnostics.ProcessStartInfo]::new()
     $info.FileName = $FilePath
     $info.WorkingDirectory = $RunDirectory
@@ -159,32 +171,164 @@ function Invoke-XauProcess {
     $info.CreateNoWindow = $true
     $info.RedirectStandardOutput = $true
     $info.RedirectStandardError = $true
-    foreach ($argument in $Arguments) { $info.ArgumentList.Add($argument) }
+
+    foreach ($argument in $Arguments) {
+        $info.ArgumentList.Add($argument)
+    }
+
     $process = [Diagnostics.Process]::new()
     $process.StartInfo = $info
+
     $started = $false
-    $outStream = $null; $errStream = $null; $outCopy = $null; $errCopy = $null
+    $outStream = $null
+    $errStream = $null
+    $outCopy = $null
+    $errCopy = $null
+
+    $cancel = [Threading.CancellationTokenSource]::new()
+
     try {
-        $outStream = [IO.File]::Open((Join-Path $RunDirectory 'stdout.log'), 'CreateNew','Write','Read')
-        $errStream = [IO.File]::Open((Join-Path $RunDirectory 'stderr.log'), 'CreateNew','Write','Read')
-        if (-not $process.Start()) { throw 'CLI did not start.' }
-        $started = $true
-        $outCopy = $process.StandardOutput.BaseStream.CopyToAsync($outStream)
-        $errCopy = $process.StandardError.BaseStream.CopyToAsync($errStream)
-        $watch = [Diagnostics.Stopwatch]::StartNew()
-        while (-not $process.WaitForExit(1000)) {
-            if ($watch.Elapsed.TotalSeconds -ge $TimeoutSeconds) {
-                $process.Kill($true); $process.WaitForExit(); throw 'CLI timeout: process tree stopped; attempt not completed.'
-            }
-            if ($Pulse) { & $Pulse }
+        $outStream = [IO.FileStream]::new(
+            (Join-Path $RunDirectory 'stdout.log'),
+            [IO.FileMode]::CreateNew,
+            [IO.FileAccess]::Write,
+            [IO.FileShare]::Read,
+            1
+        )
+
+        $errStream = [IO.FileStream]::new(
+            (Join-Path $RunDirectory 'stderr.log'),
+            [IO.FileMode]::CreateNew,
+            [IO.FileAccess]::Write,
+            [IO.FileShare]::Read,
+            1
+        )
+
+        if (-not $process.Start()) {
+            throw 'CLI did not start.'
         }
-        $null = $outCopy.GetAwaiter().GetResult(); $null = $errCopy.GetAwaiter().GetResult()
+
+        $started = $true
+
+        $outCopy = $process.StandardOutput.BaseStream.CopyToAsync(
+            $outStream, 81920, $cancel.Token
+        )
+
+        $errCopy = $process.StandardError.BaseStream.CopyToAsync(
+            $errStream, 81920, $cancel.Token
+        )
+
+        $watch = [Diagnostics.Stopwatch]::StartNew()
+
+        $signature = $null
+        $stableSince = 0.0
+        $lastCheck = -3.0
+        $recovered = $false
+
+        while (-not $process.WaitForExit(1000)) {
+
+            if ($Pulse) {
+                & $Pulse
+            }
+
+            $elapsed = $watch.Elapsed.TotalSeconds
+
+            if ($elapsed -ge $TimeoutSeconds) {
+                throw 'CLI timeout without validated completion.'
+            }
+
+            if ($null -eq $CompletionMode) {
+                continue
+            }
+
+            if (($elapsed - $lastCheck) -lt 3) {
+                continue
+            }
+
+            $lastCheck = $elapsed
+
+            $current = Get-XauCompletionSignature `
+                -RunDirectory $RunDirectory
+
+            if (-not $current) {
+                $signature = $null
+                $stableSince = 0.0
+                continue
+            }
+
+            if ($current -ne $signature) {
+                $signature = $current
+                $stableSince = $elapsed
+                continue
+            }
+
+            if (($elapsed - $stableSince) -lt 10) {
+                continue
+            }
+
+            if ($process.HasExited) {
+                break
+            }
+
+            try {
+                $process.Kill($true)
+            }
+            catch {
+                if ($process.HasExited) {
+                    break
+                }
+                throw
+            }
+
+            if (-not $process.WaitForExit(5000)) {
+                throw 'CLI process did not terminate.'
+            }
+
+            $recovered = $true
+            break
+        }
+
+        if (-not $outCopy.Wait(5000) -or
+            -not $errCopy.Wait(5000)) {
+            throw 'CLI output streams did not close.'
+        }
+
+        if ($recovered) {
+            $final = Get-XauCompletionSignature `
+                -RunDirectory $RunDirectory
+
+            if (-not $final -or $final -ne $signature) {
+                throw 'Final report validation failed.'
+            }
+
+            $CompletionMode.Value =
+                'validated-report-after-stopping-lingering-child'
+        }
+
         return $process.ExitCode
-    } finally {
-        if ($started -and -not $process.HasExited) { $process.Kill($true); $process.WaitForExit() }
-        if ($null -ne $outCopy) { try { $null = $outCopy.GetAwaiter().GetResult() } catch { } }
-        if ($null -ne $errCopy) { try { $null = $errCopy.GetAwaiter().GetResult() } catch { } }
-        if ($outStream) { $outStream.Dispose() }; if ($errStream) { $errStream.Dispose() }; $process.Dispose()
+    }
+    finally {
+        if ($started -and -not $process.HasExited) {
+            $process.Kill($true)
+            $null = $process.WaitForExit(5000)
+        }
+
+        $cancel.Cancel()
+
+        foreach ($task in @($outCopy, $errCopy)) {
+            if ($null -ne $task) {
+                try {
+                    $null = $task.Wait(2000)
+                }
+                catch {}
+            }
+        }
+
+        if ($outStream) { $outStream.Dispose() }
+        if ($errStream) { $errStream.Dispose() }
+
+        $cancel.Dispose()
+        $process.Dispose()
     }
 }
 
@@ -225,6 +369,116 @@ function New-XauTaskXml {
   <Actions Context="Worker"><Exec><Command>$(& $escape $PowerShellPath)</Command><Arguments>$(& $escape $arguments)</Arguments><WorkingDirectory>$(& $escape ([IO.Path]::GetDirectoryName($RunnerPath)))</WorkingDirectory></Exec></Actions>
 </Task>
 "@
+}
+
+function Get-XauCompletionSignature {
+    param([string]$RunDirectory)
+
+    try {
+        foreach ($name in @(
+            'report.json',
+            'report.html',
+            'stdout.log',
+            'stderr.log'
+        )) {
+            if (-not (Test-Path -LiteralPath (
+                Join-Path $RunDirectory $name
+            ) -PathType Leaf)) {
+                return $null
+            }
+        }
+
+        $stdout = [string](Get-Content -LiteralPath (
+            Join-Path $RunDirectory 'stdout.log'
+        ) -Raw)
+
+        $stderr = [string](Get-Content -LiteralPath (
+            Join-Path $RunDirectory 'stderr.log'
+        ) -Raw)
+
+        if ($stdout -notmatch 'Backtesting\s*\|\s*100(?:\.0+)?\s*%') {
+            return $null
+        }
+
+        if ($stdout -notmatch 'START: Demo only; mode=SilentBacktesting; currency=USD;') {
+            return $null
+        }
+
+        $stop = [regex]::Match(
+            $stdout,
+            'CBot instance\s+\[[^\r\n]*,\s*XAUUSD,\s*m15\]\s+stopped\.'
+        )
+
+        if (-not $stop.Success) {
+            return $null
+        }
+
+        if (($stdout + $stderr) -match
+            'BLOCKED:|HALT:|Unhandled exception|algo host stopped unexpectedly') {
+            return $null
+        }
+
+        Test-XauReports -RunDirectory $RunDirectory
+
+        $r = Get-Content -LiteralPath (
+            Join-Path $RunDirectory 'report.json'
+        ) -Raw | ConvertFrom-Json
+
+        $tail = $stdout.Substring(
+            $stop.Index + $stop.Length
+        )
+
+        $fields = @{
+            Equity = $r.main.endingEquity
+            NetProfit = $r.main.netProfit
+            TotalTrades = $r.tradeStatistics.totalTrades.all
+        }
+
+        foreach ($key in $fields.Keys) {
+
+            if ($null -eq $fields[$key]) {
+                return $null
+            }
+
+            $pattern = '"' + $key +
+                '"\s*:\s*(-?\d+(?:\.\d+)?(?:[eE][+-]?\d+)?)'
+
+            $m = [regex]::Match($tail, $pattern)
+
+            if (-not $m.Success) {
+                return $null
+            }
+
+            $actual = [double]::Parse(
+                $m.Groups[1].Value,
+                [Globalization.CultureInfo]::InvariantCulture
+            )
+
+            $expected = [double]$fields[$key]
+
+            if (-not [double]::IsFinite($actual) -or
+                -not [double]::IsFinite($expected) -or
+                [math]::Abs($actual - $expected) -gt 0.011) {
+                return $null
+            }
+        }
+
+        $hashes = foreach ($name in @(
+            'report.json',
+            'report.html'
+        )) {
+            (Get-FileHash -LiteralPath (
+                Join-Path $RunDirectory $name
+            ) -Algorithm SHA256).Hash
+        }
+
+        return Get-XauHash (
+            ($hashes -join '|') + '|' + $stdout + '|' + $stderr
+        )
+    }
+    catch {
+        return $null
+    }
 }
 
 Export-ModuleMember -Function *-Xau*

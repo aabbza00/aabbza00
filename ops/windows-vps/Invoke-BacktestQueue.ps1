@@ -74,8 +74,26 @@ try {
             if (Test-Path -LiteralPath $stopPath) { throw 'Pause requested. The backtest attempt will be interrupted and may resume later.' }
         }
         & $pulse
-        $code = Invoke-XauProcess -FilePath $configuration.cliPath -Arguments $arguments -RunDirectory $attemptDirectory -TimeoutSeconds $configuration.jobTimeoutSeconds -Pulse $pulse
-        if ($code -ne 0) { throw "CLI exited with code $code. Inspect the private attempt logs." }
+        $completionMode = 'native-exit'
+
+        $code = Invoke-XauProcess -FilePath $configuration.cliPath -Arguments $arguments -RunDirectory $attemptDirectory -TimeoutSeconds $configuration.jobTimeoutSeconds -Pulse $pulse -CompletionMode ([ref]$completionMode)
+
+        $record['completionMode'] = $completionMode
+        $record['cliExitCode'] = $code
+
+        if ($completionMode -eq 'native-exit') {
+            if ($code -ne 0) {
+                throw "CLI exited with code $code."
+            }
+        }
+        elseif ($completionMode -eq 'validated-report-after-stopping-lingering-child') {
+            if (-not (Get-XauCompletionSignature -RunDirectory $attemptDirectory)) {
+                throw 'Recovered report verification failed.'
+            }
+        }
+        else {
+            throw 'Unknown completion mode.'
+        }
         Test-XauReports -RunDirectory $attemptDirectory
         $record.status = 'completed'
         $hashes = foreach ($name in @('report.html','report.json','stdout.log','stderr.log')) {
