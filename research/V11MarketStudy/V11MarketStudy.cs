@@ -105,6 +105,17 @@ namespace cAlgo.Robots
                 double a = p.Side < 0 ? sell : buy;
                 double b = p.Side < 0 ? buy : sell;
                 if (p.Side < 0) mid = -mid;
+                // Eligibility is based solely on information at entry, never the markout.
+                if (p.SpreadPass)
+                {
+                    string regime = p.Side == 0 ? "mixed" : "aligned";
+                    double risk05 = _units * _pipValue * (0.5 * p.Atr / _pip + p.Spread + 10) + _fee;
+                    double risk075 = _units * _pipValue * (0.75 * p.Atr / _pip + p.Spread + 10) + _fee;
+                    double risk15 = _units * _pipValue * (1.5 * p.Atr / _pip + p.Spread + 10) + _fee;
+                    if (risk05 <= 2.50) StudyAdd("eligible_05_" + regime, p, mid, a, b);
+                    if (risk075 <= 2.50) StudyAdd("eligible_075_" + regime, p, mid, a, b);
+                    if (risk15 <= 2.50) StudyAdd("eligible_15_" + regime, p, mid, a, b);
+                }
                 if (p.Side == 0) { StudyAdd("mixed_buy_sell", p, mid, a, b); continue; }
                 StudyAdd("aligned_all", p, mid, a, b);
                 StudyAdd(p.Side > 0 ? "direction_up" : "direction_down", p, mid, a, b);
