@@ -73,6 +73,7 @@ try {
             Write-XauJson $heartbeatPath @{ utc = [datetime]::UtcNow.ToString('o'); phase = 'running'; job = $job.id; attempt = $attempt }
             if (Test-Path -LiteralPath $stopPath) { throw 'Pause requested. The backtest attempt will be interrupted and may resume later.' }
         }
+        Write-XauJson (Join-Path $attemptDirectory 'expected-job.json') $job
         & $pulse
         $completionMode = 'native-exit'
 

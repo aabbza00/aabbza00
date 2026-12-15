@@ -397,7 +397,9 @@ function Get-XauCompletionSignature {
         ) -Raw)
 
         if ($stdout -notmatch 'Backtesting\s*\|\s*100(?:\.0+)?\s*%') {
-            return $null
+            if (-not (Test-XauV11EndEvidence -RunDirectory $RunDirectory -Stdout $stdout)) {
+                return $null
+            }
         }
 
         if ($stdout -notmatch 'START: Demo only; mode=SilentBacktesting; currency=USD;') {
@@ -478,6 +480,144 @@ function Get-XauCompletionSignature {
     }
     catch {
         return $null
+    }
+}
+
+function Test-XauV11EndEvidence {
+    param([string]$RunDirectory, [string]$Stdout)
+
+    try {
+        $plan = Get-Content -LiteralPath (
+            Join-Path $RunDirectory 'expected-job.json'
+        ) -Raw | ConvertFrom-Json
+
+        $r = Get-Content -LiteralPath (
+            Join-Path $RunDirectory 'report.json'
+        ) -Raw | ConvertFrom-Json
+
+        if ($plan.id -notlike 'v11-*') {
+            return $false
+        }
+
+        $start = [datetimeoffset]$plan.startUtc
+        $end = [datetimeoffset]$plan.endUtc
+
+        if ($r.main.testingPeriod.startDate -ne
+            $start.ToUnixTimeMilliseconds() -or
+            $r.main.testingPeriod.endDate -ne
+            $end.ToUnixTimeMilliseconds()) {
+            return $false
+        }
+
+        if ($r.main.symbol -ne 'XAUUSD' -or
+            $r.main.period -ne 'm15' -or
+            $r.main.cBotName -ne 'research' -or
+            $r.main.data.type -ne 'tickDataFromServer' -or
+            $plan.balance -ne 500 -or
+            $r.main.startingCapital -ne 500 -or
+            $r.main.endingEquity -ne 500 -or
+            $null -eq $r.main.netProfit -or
+            $r.main.netProfit -ne 0 -or
+            $null -eq $r.tradeStatistics.totalTrades.all -or
+            $r.tradeStatistics.totalTrades.all -ne 0) {
+            return $false
+        }
+
+        $progress = [regex]::Matches(
+            $Stdout,
+            'Backtesting\s*\|\s*(\d+(?:\.\d+)?)\s*%'
+        )
+
+        if ($progress.Count -eq 0) {
+            return $false
+        }
+
+        $last = [double]::Parse(
+            $progress[$progress.Count - 1].Groups[1].Value,
+            [Globalization.CultureInfo]::InvariantCulture
+        )
+
+        if ($last -lt 99 -or $last -gt 100) {
+            return $false
+        }
+
+        $day = $end.UtcDateTime
+        $gregorian = $day.ToString(
+            'dd/MM/yyyy',
+            [Globalization.CultureInfo]::InvariantCulture
+        )
+
+        $thai = '{0:00}/{1:00}/{2}' -f `
+            $day.Day, $day.Month, ($day.Year + 543)
+
+        $completionLines = @(
+            $Stdout -split '\r?\n' |
+            Where-Object {
+                $_ -match 'V11 COMPLETE: no order operations\.'
+            }
+        )
+
+        if ($completionLines.Count -ne 1 -or
+            (-not $completionLines[0].StartsWith($gregorian) -and
+             -not $completionLines[0].StartsWith($thai))) {
+            return $false
+        }
+
+        $summary = [regex]::Matches(
+            $Stdout,
+            'V11 SUMMARY: samples=(\d+); riskPass=(\d+);[^\r\n]*missing=(\d+); censored=(\d+)'
+        )
+
+        if ($summary.Count -ne 1) {
+            return $false
+        }
+
+        $samples = [int]$summary[0].Groups[1].Value
+        $riskPass = [int]$summary[0].Groups[2].Value
+        $missing = [int]$summary[0].Groups[3].Value
+        $censored = [int]$summary[0].Groups[4].Value
+
+        if ($samples -le 0 -or $riskPass -gt $samples) {
+            return $false
+        }
+
+        $total = 0
+
+        foreach ($group in @('all','riskPass')) {
+            foreach ($minutes in @(15,30,60)) {
+
+                $pattern = "V11 MARKOUT: group=$group; minutes=$minutes; count=(\d+);"
+                $rows = [regex]::Matches($Stdout, $pattern)
+
+                if ($rows.Count -ne 1) {
+                    return $false
+                }
+
+                $count = [int]$rows[0].Groups[1].Value
+
+                if ($group -eq 'all') {
+                    if ($count -gt $samples) { return $false }
+                    $total += $count
+                }
+                elseif ($count -gt $riskPass) {
+                    return $false
+                }
+            }
+        }
+
+        if (($total + $missing + $censored) -ne
+            (3 * $samples)) {
+            return $false
+        }
+
+        $err = Get-Content -LiteralPath (
+            Join-Path $RunDirectory 'stderr.log'
+        ) -Raw
+
+        return [string]::IsNullOrWhiteSpace($err)
+    }
+    catch {
+        return $false
     }
 }
 
