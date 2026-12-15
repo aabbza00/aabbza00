@@ -107,6 +107,7 @@ namespace cAlgo.Robots
             double bid=Symbol.Bid, ask=Symbol.Ask;
             if (!Positive(bid)||!Positive(ask)||ask<bid) return;
             ShadowTick(now,bid,ask);
+            EdgeTick(now,bid,ask);
             foreach(var model in _models) {
                 var p=model.Pending;
                 if (p==null) continue;
@@ -291,10 +292,106 @@ namespace cAlgo.Robots
             double mid=(bid+ask)/2;
             double buy=Math.Max(atr,mid-swingLo+0.2*atr)/_pip;
             double sell=Math.Max(atr,swingHi-mid+0.2*atr)/_pip;
+            EdgeBar(m,now,bid,ask,spread,fee,hi,lo,buy,sell);
             foreach(string rr in new[]{"rr2","rr3"}){
                 ShadowEnter("m15_pullback_"+rr,pull,now,bid,ask,spread,fee,buy,sell);
                 ShadowEnter("m15_breakout_"+rr,brk,now,bid,ask,spread,fee,buy,sell);
             }
+        }
+        // V13.0: new, fixed hypotheses with paired opposite-direction controls.
+        // No order API, no virtual SL/TP: fixed-horizon quote markouts only.
+        private sealed class EdgePending {
+            public DateTime Time;
+            public int Side, Next;
+            public double Bid, Ask, Fee;
+            public bool BothFit;
+        }
+        private sealed class EdgeStats {
+            public int N, Wins2A, Wins2B;
+            public double MidA, QuoteA, QuoteB, Net2A, Net2B, Net5A, Net5B;
+        }
+        private sealed class EdgeModel {
+            public string Name;
+            public int Candidates, SpreadBlocked, Busy, Opened, BothFit, Missing;
+            public EdgePending P;
+            public readonly EdgeStats[,] Stats = new EdgeStats[2,2];
+            public EdgeModel(string name) {
+                Name=name;
+                for(int g=0;g<2;g++) for(int h=0;h<2;h++) Stats[g,h]=new EdgeStats();
+            }
+        }
+        private readonly EdgeModel[] _edges = {new EdgeModel("failed_range"),new EdgeModel("compression_break")};
+        private readonly int[] _edgeMinutes = {60,240};
+        private void EdgeBar(int m,DateTime now,double bid,double ask,double spread,double fee,double hi,double lo,double buy,double sell) {
+            // Prior range is the eight CLOSED M15 bars before the signal bar.
+            // Prior ATR proxy uses 14 true ranges, excluding the signal bar.
+            double prior=0;
+            for(int j=m-1;j>=m-14;j--) {
+                double h=_m15.HighPrices[j], l=_m15.LowPrices[j], pc=_m15.ClosePrices[j-1];
+                if(!Positive(h)||!Positive(l)||!Positive(pc)||h<l)return;
+                prior+=Math.Max(h-l,Math.Max(Math.Abs(h-pc),Math.Abs(l-pc)));
+            }
+            prior/=14;
+            if(!Positive(prior)||!Positive(hi)||!Positive(lo)||hi<=lo)return;
+            double c=_m15.ClosePrices[m], h0=_m15.HighPrices[m], l0=_m15.LowPrices[m];
+            if(!Positive(c)||!Positive(h0)||!Positive(l0)||h0<l0)return;
+            // Failed break: breach one side of prior range and close back inside.
+            int failed = l0<lo && h0<=hi && c>=lo && c<=hi ? 1 :
+                         h0>hi && l0>=lo && c>=lo && c<=hi ? -1 : 0;
+            // Compression break: prior range <= 3 prior ATR, close outside it.
+            int compression = hi-lo<=3*prior ? (c>hi?1:c<lo?-1:0) : 0;
+            EdgeEnter(_edges[0],failed,now,bid,ask,spread,fee,buy,sell);
+            EdgeEnter(_edges[1],compression,now,bid,ask,spread,fee,buy,sell);
+        }
+        private void EdgeEnter(EdgeModel e,int side,DateTime now,double bid,double ask,double spread,double fee,double buy,double sell) {
+            if(side==0)return;
+            e.Candidates++;
+            if(spread>1.5){e.SpreadBlocked++;return;}
+            if(e.P!=null){e.Busy++;return;}
+            // Fixed $500 reference, minimum lot. Both directions must fit the same
+            // $2.50 budget with 5-pip reserve to enter the paired risk-fit cohort.
+            bool fit=Risk(buy,spread,5,_value,fee)<=Budget && Risk(sell,spread,5,_value,fee)<=Budget;
+            e.Opened++;
+            if(fit)e.BothFit++;
+            e.P=new EdgePending{Time=now,Side=side,Bid=bid,Ask=ask,Fee=fee,BothFit=fit};
+        }
+        private void EdgeTick(DateTime now,double bid,double ask) {
+            foreach(var e in _edges) {
+                var p=e.P;
+                if(p==null)continue;
+                while(p.Next<_edgeMinutes.Length) {
+                    DateTime due=p.Time.AddMinutes(_edgeMinutes[p.Next]);
+                    if(now<due)break;
+                    if((now-due).TotalSeconds>60)e.Missing++;
+                    else {
+                        double buy=(bid-p.Ask)/_pip*_value, sell=(p.Bid-ask)/_pip*_value;
+                        double mid=p.Side*((bid+ask-p.Bid-p.Ask)/2)/_pip*_value;
+                        double a=p.Side>0?buy:sell, b=p.Side>0?sell:buy;
+                        EdgeAdd(e.Stats[0,p.Next],mid,a,b,p.Fee);
+                        if(p.BothFit)EdgeAdd(e.Stats[1,p.Next],mid,a,b,p.Fee);
+                    }
+                    p.Next++;
+                }
+                if(p.Next==_edgeMinutes.Length)e.P=null;
+            }
+        }
+        private void EdgeAdd(EdgeStats s,double mid,double a,double b,double fee) {
+            s.N++;s.MidA+=mid;s.QuoteA+=a;s.QuoteB+=b;
+            double a2=a-fee-2*_value,b2=b-fee-2*_value;
+            s.Net2A+=a2;s.Net2B+=b2;s.Net5A+=a-fee-5*_value;s.Net5B+=b-fee-5*_value;
+            if(a2>0)s.Wins2A++;if(b2>0)s.Wins2B++;
+        }
+        private void EdgeFinish() {
+            foreach(var e in _edges) {
+                int censored=e.P==null?0:_edgeMinutes.Length-e.P.Next;
+                Print(string.Format(CultureInfo.InvariantCulture,"V13 SIGNAL: model={0}; candidates={1}; spreadBlocked={2}; busy={3}; opened={4}; bothFit={5}; missing={6}; censored={7}",e.Name,e.Candidates,e.SpreadBlocked,e.Busy,e.Opened,e.BothFit,e.Missing,censored));
+                for(int g=0;g<2;g++) for(int h=0;h<2;h++) {
+                    var s=e.Stats[g,h];
+                    double Avg(double x)=>s.N>0?x/s.N:double.NaN;
+                    Print(string.Format(CultureInfo.InvariantCulture,"V13 EDGE: model={0}; group={1}; minutes={2}; n={3}; midA={4:F6}; quoteA={5:F6}; quoteB={6:F6}; net2A={7:F6}; net2B={8:F6}; net5A={9:F6}; net5B={10:F6}; wins2A={11}; wins2B={12}",e.Name,g==0?"all":"bothFit",_edgeMinutes[h],s.N,Avg(s.MidA),Avg(s.QuoteA),Avg(s.QuoteB),Avg(s.Net2A),Avg(s.Net2B),Avg(s.Net5A),Avg(s.Net5B),s.Wins2A,s.Wins2B));
+                }
+            }
+            Print("V13 COMPLETE: paired markouts only; no order operations.");
         }
         private static bool Positive(double x) => double.IsFinite(x) && x > 0;
         private static double Risk(double stop, double spread, double slip, double value, double fee)
@@ -369,6 +466,7 @@ namespace cAlgo.Robots
             }
             StudyFinish();
             ShadowFinish();
+            EdgeFinish();
             Print(string.Format(CultureInfo.InvariantCulture,"V12.3 SUMMARY: ready={0}; warmup={1}; gap={2}; outside={3}; invalid={4}",_longReady,_longWarmup,_longGap,_longOutside,_longInvalid));
             Print("V12.3 COMPLETE: virtual ledgers only; no order operations.");
             Print("V12 COMPLETE: no order operations; utc=" + Server.TimeInUtc.ToString("yyyy-MM-dd'T'HH:mm:ss'Z'",CultureInfo.InvariantCulture));
